@@ -12,8 +12,10 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.content.pm.ServiceInfo
 import android.os.SystemClock
 import android.util.Log
+import androidx.core.app.ServiceCompat
 import android.widget.Toast
 import androidx.core.app.NotificationManagerCompat
 import com.google.android.gms.location.FusedLocationProviderClient
@@ -40,6 +42,7 @@ class MockLocationService : Service() {
         const val EXTRA_LNG = "extra_lng"
         const val EXTRA_NAME = "extra_name"
         const val EXTRA_INTERVAL_MINUTES = "extra_interval_minutes"
+        const val EXTRA_QUIET = "extra_quiet"
         const val NOTIF_ID = 1001
 
         private const val PUSH_INTERVAL_MS = 1000L // push a fresh fix every 1 second while mocking
@@ -71,6 +74,8 @@ class MockLocationService : Service() {
     private var cycleJob: Job? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var fusedClient: FusedLocationProviderClient? = null
+
+    @Volatile private var quietFail = false // set for automatic restores: never toast on failure
 
     @Volatile private var fusedMockOn = false
     @Volatile private var fusedMockFailureToastShown = false
@@ -109,6 +114,7 @@ class MockLocationService : Service() {
         // Promote to foreground synchronously FIRST, before any DataStore /
         // suspending read (restoreAfterKill reads DataStore). No suspending
         // work may sit between startForegroundService() and startForeground().
+        quietFail = intent?.getBooleanExtra(EXTRA_QUIET, false) ?: true
         if (!enterForeground()) {
             failAndStop(MSG_FG_FAIL)
             return START_NOT_STICKY
@@ -185,7 +191,11 @@ class MockLocationService : Service() {
     }
 
     private fun failAndStop(message: String) {
-        mainHandler.post { Toast.makeText(applicationContext, message, Toast.LENGTH_LONG).show() }
+        if (!quietFail) {
+            mainHandler.post { Toast.makeText(applicationContext, message, Toast.LENGTH_LONG).show() }
+        } else {
+            Log.w(TAG, "Mock service failed silently (automatic restore): $message")
+        }
         cyclingActive = false
         cycleJob?.cancel()
         stopFeeding()
@@ -228,9 +238,21 @@ class MockLocationService : Service() {
 
     private fun enterForeground(active: Boolean = true): Boolean {
         return try {
-            startForeground(NOTIF_ID, NotificationHelper.build(this, active, currentName, savedCache))
+            // The manifest declares foregroundServiceType="location", so on
+            // API 29+ startForeground() MUST be given the type explicitly.
+            // The old 2-arg startForeground(id, notification) throws
+            // MissingForegroundServiceTypeException here, which made EVERY
+            // mock start fail with the "background" toast even when the
+            // user tapped Set in the foreground app.
+            ServiceCompat.startForeground(
+                this,
+                NOTIF_ID,
+                NotificationHelper.build(this, active, currentName, savedCache),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+            )
             true
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.e(TAG, "enterForeground failed", e)
             false
         }
     }

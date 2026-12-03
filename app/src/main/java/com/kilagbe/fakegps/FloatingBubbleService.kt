@@ -86,9 +86,12 @@ class FloatingBubbleService : Service() {
                 buildNotification(),
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
             )
-        } catch (_: Exception) {
+        } catch (e: Exception) {
             // Started from the background (Android 12+): the system will
             // not let this service run. Stop quietly instead of crashing.
+            // Log the real reason — a swallowed exception here used to make
+            // the bubble toggle look dead with no clue why.
+            android.util.Log.e("FloatingBubble", "promoteToForeground failed", e)
             stopSelf()
         }
     }

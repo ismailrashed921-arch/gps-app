@@ -288,10 +288,14 @@ fun AppRoot() {
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
+    var isResumed by remember { mutableStateOf(false) }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                isResumed = true
                 permissionsGranted = hasLocationPermission(context)
+            } else if (event == Lifecycle.Event.ON_PAUSE) {
+                isResumed = false
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -302,8 +306,13 @@ fun AppRoot() {
     // BootReceiver deliberately does not start services from the background
     // (Android 12+), so the foreground app restores it here, once.
     var mockRestored by remember { mutableStateOf(false) }
-    LaunchedEffect(permissionsGranted) {
-        if (permissionsGranted) {
+    LaunchedEffect(permissionsGranted, isResumed) {
+        // Only restore while the app is RESUMED (foreground). Restoring
+        // while the app is still backgrounded makes the service start
+        // fail and shows the "background" toast on every app open.
+        // The effect re-runs when the app resumes, so a skipped restore
+        // is retried then instead of being lost.
+        if (permissionsGranted && isResumed) {
             val restored = repo.restoreFromBackupIfEmpty()
             if (restored) {
                 Toast.makeText(context, "আগের সেভ করা লোকেশন ফিরিয়ে আনা হয়েছে", Toast.LENGTH_LONG).show()
@@ -313,7 +322,7 @@ fun AppRoot() {
                 val (active, lat, lng) = repo.activeStateFlow.first()
                 val name = repo.activeNameFlow.first()
                 if (active && isMockLocationAllowed(context)) {
-                    startMock(context, lat, lng, name.ifBlank { "কাস্টম" })
+                    startMock(context, lat, lng, name.ifBlank { "কাস্টম" }, quiet = true)
                 }
             }
         }
@@ -436,12 +445,13 @@ fun trySetMock(context: Context, lat: Double, lng: Double, name: String, onMockD
     startMock(context, lat, lng, name)
 }
 
-fun startMock(context: android.content.Context, lat: Double, lng: Double, name: String) {
+fun startMock(context: android.content.Context, lat: Double, lng: Double, name: String, quiet: Boolean = false) {
     val intent = Intent(context, MockLocationService::class.java).apply {
         action = MockLocationService.ACTION_START
         putExtra(MockLocationService.EXTRA_LAT, lat)
         putExtra(MockLocationService.EXTRA_LNG, lng)
         putExtra(MockLocationService.EXTRA_NAME, name)
+        putExtra(MockLocationService.EXTRA_QUIET, quiet)
     }
     try {
         ContextCompat.startForegroundService(context, intent)
@@ -1397,6 +1407,13 @@ fun SettingsScreen(repo: LocationRepository) {
     ) {
         if (Settings.canDrawOverlays(context)) {
             scope.launch { repo.setBubbleEnabled(true) }
+            Toast.makeText(context, "ফ্লোটিং বাটন চালু হয়েছে", Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(
+                context,
+                "অনুমতি দেওয়া হয়নি — ফ্লোটিং বাটন চালু হবে না",
+                Toast.LENGTH_LONG
+            ).show()
         }
     }
 
@@ -1469,6 +1486,15 @@ fun SettingsScreen(repo: LocationRepository) {
                     if (Settings.canDrawOverlays(context)) {
                         scope.launch { repo.setBubbleEnabled(true) }
                     } else {
+                        // After a reinstall the overlay permission is gone,
+                        // so the toggle would otherwise look dead: it opens
+                        // settings but never explains why. Tell the user
+                        // what to do before sending them there.
+                        Toast.makeText(
+                            context,
+                            "অন্য অ্যাপের উপরে দেখানোর অনুমতি দিন, তারপর ফিরে আসুন",
+                            Toast.LENGTH_LONG
+                        ).show()
                         val intent = Intent(
                             Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                             Uri.parse("package:${context.packageName}")
