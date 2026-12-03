@@ -46,7 +46,7 @@ fun PickLocationScreen(onDismiss: () -> Unit) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.45f))
+            .background(Color.Black.copy(alpha = 0.6f))
             .clickable { onDismiss() },
         contentAlignment = Alignment.Center
     ) {
@@ -56,7 +56,8 @@ fun PickLocationScreen(onDismiss: () -> Unit) {
                 .heightIn(max = 420.dp)
                 .clickable(enabled = false) { },
             shape = RoundedCornerShape(20.dp),
-            color = SurfaceColor,
+            color = GlassCard,
+            border = glassBorder(),
             shadowElevation = 8.dp
         ) {
             Column {
@@ -95,14 +96,14 @@ fun PickLocationScreen(onDismiss: () -> Unit) {
                                 Icon(
                                     Icons.Filled.LocationOn,
                                     contentDescription = null,
-                                    tint = if (isActive) Teal else Color(0xFF9AA8A5),
+                                    tint = if (isActive) Emerald else Muted,
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(Modifier.width(10.dp))
                                 Text(
                                     loc.name,
                                     modifier = Modifier.weight(1f),
-                                    color = if (isActive) Teal else TextPrimary,
+                                    color = if (isActive) Emerald else TextPrimary,
                                     fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
                                     fontSize = 13.sp
                                 )
@@ -110,7 +111,7 @@ fun PickLocationScreen(onDismiss: () -> Unit) {
                                     Icon(
                                         Icons.Filled.Check,
                                         contentDescription = null,
-                                        tint = Teal,
+                                        tint = Emerald,
                                         modifier = Modifier.size(16.dp)
                                     )
                                 }
@@ -133,11 +134,11 @@ fun PickLocationScreen(onDismiss: () -> Unit) {
                     Icon(
                         Icons.Filled.Power,
                         contentDescription = null,
-                        tint = Color(0xFFDC2626),
+                        tint = Danger,
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(Modifier.width(10.dp))
-                    Text("বন্ধ করুন", color = Color(0xFFDC2626), fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    Text("বন্ধ করুন", color = Danger, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                 }
             }
         }
