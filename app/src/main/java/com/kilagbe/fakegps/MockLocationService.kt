@@ -1,8 +1,10 @@
 package com.kilagbe.fakegps
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Service
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.location.Criteria
 import android.location.Location
 import android.location.LocationListener
@@ -16,10 +18,14 @@ import android.content.pm.ServiceInfo
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 import android.widget.Toast
 import androidx.core.app.NotificationManagerCompat
+import com.google.android.gms.location.CurrentLocationRequest
 import com.google.android.gms.location.FusedLocationProviderClient
 import com.google.android.gms.location.LocationServices
+import com.google.android.gms.location.Priority
+import com.google.android.gms.tasks.CancellationTokenSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -49,7 +55,7 @@ class MockLocationService : Service() {
 
         private const val PUSH_INTERVAL_MS = 1000L // push a fresh fix every 1 second while mocking
         private const val MOCK_ACCURACY_M = 3f
-        private const val WARM_UP_MS = 15_000L
+        private const val WARM_UP_MS = 60_000L
 
         private const val MSG_MOCK_OFF =
             "Mock Location চালু নেই — Developer Options → Select mock location app থেকে Fake GPS বেছে নিন"
@@ -76,6 +82,8 @@ class MockLocationService : Service() {
     private var cycleJob: Job? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var fusedClient: FusedLocationProviderClient? = null
+    private var warmUpListener: LocationListener? = null
+    private var warmUpFusedToken: CancellationTokenSource? = null
 
     @Volatile private var quietFail = false // set for automatic restores: never toast on failure
     @Volatile private var lastForegroundError: String? = null // short "Class: message" of the last enterForeground() failure, for diagnostics
@@ -462,18 +470,82 @@ class MockLocationService : Service() {
         disableFusedMock()
     }
 
+    private fun hasLocationPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun Location.isMockCompat(): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) isMock
+        else @Suppress("DEPRECATION") isFromMockProvider
+
     @SuppressLint("MissingPermission")
     private fun warmUpRealGps() {
+        // After the mock is switched off, Android / Play Services keep
+        // returning the last mock fix as "last known location" until a
+        // fresh REAL fix arrives. Pull one actively from every source
+        // (GPS + Network + Fused) so the map — and other apps — snap back
+        // to the real position quickly, instead of waiting for the next
+        // passive GPS fix (slow indoors, often no fix at all in 15 s).
+        // Stops as soon as a real (non-mock) fix arrives, or after
+        // WARM_UP_MS at the latest. Listeners are registered on the main
+        // looper, so they keep working after stopSelf(): the service
+        // object is gone but the warm-up lives until finishWarmUp()
+        // removes it.
+        if (!hasLocationPermission()) {
+            Log.w(TAG, "warmUpRealGps: no location permission, skipping")
+            return
+        }
         val lm = applicationContext.getSystemService(LOCATION_SERVICE) as LocationManager
         val listener = object : LocationListener {
-            override fun onLocationChanged(location: Location) { }
+            override fun onLocationChanged(location: Location) {
+                // Ignore any stale mock fix still in the pipeline.
+                if (location.isMockCompat()) return
+                Log.i(TAG, "warmUpRealGps real fix: ${location.latitude}, ${location.longitude} via ${location.provider}")
+                finishWarmUp(lm)
+            }
         }
+        warmUpListener = listener
         try {
-            lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, listener, Looper.getMainLooper())
-            mainHandler.postDelayed({
-                try { lm.removeUpdates(listener) } catch (_: Exception) { }
-            }, WARM_UP_MS)
+            if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, listener, Looper.getMainLooper())
+            }
         } catch (_: Exception) { }
+        try {
+            if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 1000L, 0f, listener, Looper.getMainLooper())
+            }
+        } catch (_: Exception) { }
+        try {
+            val client = fusedClient
+            if (client != null) {
+                val tokenSource = CancellationTokenSource()
+                warmUpFusedToken = tokenSource
+                val request = CurrentLocationRequest.Builder()
+                    .setPriority(Priority.PRIORITY_HIGH_ACCURACY)
+                    .setDurationMillis(WARM_UP_MS)
+                    .build()
+                client.getCurrentLocation(request, tokenSource.token)
+                    .addOnSuccessListener { loc ->
+                        if (loc != null && !loc.isMockCompat()) {
+                            Log.i(TAG, "warmUpRealGps fused real fix: ${loc.latitude}, ${loc.longitude}")
+                            finishWarmUp(lm)
+                        }
+                    }
+                    .addOnFailureListener { e -> Log.w(TAG, "warmUpRealGps fused failed", e) }
+            }
+        } catch (_: Throwable) { }
+        // Hard stop at the timeout so listeners never leak.
+        mainHandler.postDelayed({ finishWarmUp(lm) }, WARM_UP_MS)
+    }
+
+    private fun finishWarmUp(lm: LocationManager) {
+        warmUpListener?.let { listener ->
+            try { lm.removeUpdates(listener) } catch (_: Exception) { }
+        }
+        warmUpListener = null
+        try { warmUpFusedToken?.cancel() } catch (_: Exception) { }
+        warmUpFusedToken = null
     }
 
     override fun onDestroy() {
