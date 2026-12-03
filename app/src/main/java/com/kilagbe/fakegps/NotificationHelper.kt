@@ -9,17 +9,23 @@ import android.graphics.Color
 import androidx.core.app.NotificationCompat
 
 object NotificationHelper {
-    private const val CHANNEL_ID = "fake_gps_channel"
+    // v2 channel: the old "fake_gps_channel" was created with IMPORTANCE_LOW
+    // and a channel's importance cannot be lowered after creation. The old
+    // code tried to delete + recreate it on every build() call, but Android
+    // throws SecurityException ("Not allowed to delete channel") for that,
+    // which broke every mock start. So: never delete a channel — use a new
+    // channel id created once with IMPORTANCE_MIN and leave it alone.
+    private const val CHANNEL_ID = "fake_gps_channel_v2"
 
     fun ensureChannel(context: Context) {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         // A foreground service MUST show a notification — Android does not
         // allow removing it while the service runs. The quietest the OS
         // allows is IMPORTANCE_MIN: no status-bar icon, no sound, no
-        // vibration, collapsed in the shade. A channel's importance cannot
-        // be lowered after creation, so delete and recreate it to apply MIN
-        // on devices that already have the old LOW channel.
-        manager.deleteNotificationChannel(CHANNEL_ID)
+        // vibration, collapsed in the shade. Only create the channel if it
+        // does not exist yet; never delete it (deleting throws
+        // SecurityException and breaks the foreground service start).
+        if (manager.getNotificationChannel(CHANNEL_ID) != null) return
         val channel = NotificationChannel(
             CHANNEL_ID, "Fake GPS Status", NotificationManager.IMPORTANCE_MIN
         ).apply {
