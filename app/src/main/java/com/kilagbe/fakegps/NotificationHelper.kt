@@ -57,7 +57,7 @@ object NotificationHelper {
             .setOngoing(active)
             .setOnlyAlertOnce(true)
             .setSilent(true)
-            .setColor(Color.parseColor("#0D9488"))
+            .setColor(Color.parseColor("#10B981"))
             .setPriority(NotificationCompat.PRIORITY_MIN)
             .build()
     }
