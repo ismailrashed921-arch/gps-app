@@ -13,6 +13,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.util.Log
 import android.widget.Toast
 import androidx.core.app.NotificationManagerCompat
 import com.google.android.gms.location.FusedLocationProviderClient
@@ -30,6 +31,7 @@ import kotlin.random.Random
 class MockLocationService : Service() {
 
     companion object {
+        private const val TAG = "MockLocationService"
         const val ACTION_START = "com.kilagbe.fakegps.action.START"
         const val ACTION_SWITCH = "com.kilagbe.fakegps.action.SWITCH"
         const val ACTION_START_CYCLE = "com.kilagbe.fakegps.action.START_CYCLE"
@@ -82,6 +84,11 @@ class MockLocationService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        // Promote to foreground FIRST: onStartCommand may be reached after a
+        // cold process start (Vivo delays this), and any work done before
+        // startForeground() counts against the few-second window Android
+        // allows after startForegroundService().
+        enterForeground()
         repo = LocationRepository(applicationContext)
         fusedClient = try {
             LocationServices.getFusedLocationProviderClient(this)
@@ -98,6 +105,13 @@ class MockLocationService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Promote to foreground synchronously FIRST, before any DataStore /
+        // suspending read (restoreAfterKill reads DataStore). No suspending
+        // work may sit between startForegroundService() and startForeground().
+        if (!enterForeground()) {
+            failAndStop(MSG_FG_FAIL)
+            return START_NOT_STICKY
+        }
         if (intent == null) {
             restoreAfterKill()
             return START_STICKY
@@ -187,6 +201,9 @@ class MockLocationService : Service() {
     }
 
     private fun restoreAfterKill() {
+        // The service is already in the foreground by now (see
+        // onStartCommand), so these DataStore reads can no longer trip the
+        // foreground-service start timeout.
         ioScope.launch {
             val (active, lat, lng) = repo.activeStateFlow.first()
             val name = repo.activeNameFlow.first()
@@ -260,7 +277,10 @@ class MockLocationService : Service() {
             PowerManager.PARTIAL_WAKE_LOCK, "FakeGPS:MockLocationWakeLock"
         ).apply {
             setReferenceCounted(false)
-            acquire(12 * 60 * 60 * 1000L)
+            // 1-hour cap (was 12 hours): the foreground service itself keeps
+            // the process alive, so a long wake lock only drains battery
+            // without protecting against Vivo force-stop. Released on stop.
+            acquire(60 * 60 * 1000L)
         }
     }
 
@@ -311,9 +331,13 @@ class MockLocationService : Service() {
         try {
             client.setMockMode(true)
                 .addOnSuccessListener { fusedMockOn = true }
-                .addOnFailureListener { fusedMockOn = false }
-        } catch (_: Throwable) {
+                .addOnFailureListener { e ->
+                    fusedMockOn = false
+                    Log.w(TAG, "Fused mock mode could not be enabled", e)
+                }
+        } catch (e: Throwable) {
             fusedMockOn = false
+            Log.w(TAG, "Fused mock mode threw", e)
         }
     }
 
