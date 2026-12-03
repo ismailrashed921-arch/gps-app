@@ -56,9 +56,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.osmdroid.config.Configuration
-import org.osmdroid.tileprovider.MapTile
-import org.osmdroid.tileprovider.tilesource.OnlineTileSourceBase
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory
+import org.osmdroid.tileprovider.tilesource.XYTileSource
 import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.Marker
@@ -598,22 +597,18 @@ fun MapScreen(repo: LocationRepository, onMockDisabled: () -> Unit) {
             factory = { ctx ->
                 MapView(ctx).apply {
                     try {
-                        // Dark raster tiles that work WITHOUT any API key.
-                        // CARTO dark_all (basemaps.cartocdn.com) now returns an
-                        // "API KEY REQUIRED" watermark tile instead of map tiles,
-                        // so it can no longer be used key-free.
-                        // Esri World Dark Gray serves real dark tiles key-free
-                        // (verified live over Dhaka). Its endpoint expects
-                        // z/y/x order, hence the custom tile source.
+                        // Plain key-free tiles, standard z/x/y order.
+                        // The wmflabs bw-mapnik grayscale tiles were tried first
+                        // but the host is unreachable, so standard OpenStreetMap
+                        // MAPNIK tiles are used instead (verified live, no key,
+                        // no watermark). The dark V2 theme is kept around the map.
+                        // CARTO dark_all is NOT used: it now returns an
+                        // "API KEY REQUIRED" watermark tile without a key.
                         setTileSource(
-                            object : OnlineTileSourceBase(
-                                "EsriDarkGray", 0, 19, 256, ".jpg",
-                                arrayOf("https://services.arcgisonline.com/arcgis/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/")
-                            ) {
-                                override fun getTileURLString(pTile: MapTile): String {
-                                    return baseUrl + pTile.zoomLevel + "/" + pTile.y + "/" + pTile.x + imageFilenameEnding
-                                }
-                            }
+                            XYTileSource(
+                                "OSMMapnik", 0, 19, 256, ".png",
+                                arrayOf("https://tile.openstreetmap.org/")
+                            )
                         )
                     } catch (_: Exception) {
                         setTileSource(TileSourceFactory.MAPNIK)
