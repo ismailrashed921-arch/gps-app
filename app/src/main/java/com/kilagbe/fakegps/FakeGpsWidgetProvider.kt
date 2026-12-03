@@ -6,14 +6,27 @@ import android.appwidget.AppWidgetProvider
 import android.content.Context
 import android.content.Intent
 import android.widget.RemoteViews
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.launch
 
 class FakeGpsWidgetProvider : AppWidgetProvider() {
 
     companion object {
         const val ACTION_WIDGET_SWITCH = "com.kilagbe.fakegps.widget.SWITCH"
         const val ACTION_WIDGET_STOP = "com.kilagbe.fakegps.widget.STOP"
+
+        // DataStore reads are suspending and must never block the main
+        // thread (the old runBlocking calls here froze the UI and could
+        // delay the process main thread). State is cached in memory and
+        // refreshed asynchronously; the widget is re-rendered when fresh
+        // data arrives.
+        private val widgetScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        @Volatile private var cachedSaved: List<SavedLocation> = emptyList()
+        @Volatile private var cachedActive: Triple<Boolean, Double, Double> =
+            Triple(false, 23.8103, 90.4125)
 
         fun updateWidgets(context: Context) {
             val manager = AppWidgetManager.getInstance(context)
@@ -53,9 +66,29 @@ class FakeGpsWidgetProvider : AppWidgetProvider() {
     }
 
     private fun updateOne(context: Context, manager: AppWidgetManager, widgetId: Int) {
-        val repo = LocationRepository(context)
-        val saved = runBlocking { repo.getSavedLocations() }
-        val (active, activeLat, activeLng) = runBlocking { repo.activeStateFlow.first() }
+        // Render immediately from the cache so the widget never waits on
+        // disk, then refresh from DataStore in the background.
+        renderWidget(context, manager, widgetId, cachedSaved, cachedActive)
+        widgetScope.launch {
+            val repo = LocationRepository(context)
+            val saved = repo.getSavedLocations()
+            val active = repo.activeStateFlow.first()
+            if (saved != cachedSaved || active != cachedActive) {
+                cachedSaved = saved
+                cachedActive = active
+                renderWidget(context, manager, widgetId, saved, active)
+            }
+        }
+    }
+
+    private fun renderWidget(
+        context: Context,
+        manager: AppWidgetManager,
+        widgetId: Int,
+        saved: List<SavedLocation>,
+        activeState: Triple<Boolean, Double, Double>
+    ) {
+        val (active, activeLat, activeLng) = activeState
 
         val views = RemoteViews(context.packageName, R.layout.widget_layout)
         views.removeAllViews(R.id.widget_locations_container)
