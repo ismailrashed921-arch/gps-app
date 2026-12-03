@@ -42,7 +42,7 @@ class MockLocationService : Service() {
         const val EXTRA_INTERVAL_MINUTES = "extra_interval_minutes"
         const val NOTIF_ID = 1001
 
-        private const val PUSH_INTERVAL_MS = 250L
+        private const val PUSH_INTERVAL_MS = 1000L // push a fresh fix every 1 second while mocking
         private const val MOCK_ACCURACY_M = 3f
         private const val WARM_UP_MS = 15_000L
 
@@ -73,6 +73,7 @@ class MockLocationService : Service() {
     private var fusedClient: FusedLocationProviderClient? = null
 
     @Volatile private var fusedMockOn = false
+    @Volatile private var fusedMockFailureToastShown = false
     @Volatile private var cyclingActive = false
     @Volatile private var jitterEnabled = false
     @Volatile private var savedCache: List<SavedLocation> = emptyList()
@@ -330,14 +331,34 @@ class MockLocationService : Service() {
         val client = fusedClient ?: return
         try {
             client.setMockMode(true)
-                .addOnSuccessListener { fusedMockOn = true }
+                .addOnSuccessListener {
+                    fusedMockOn = true
+                    fusedMockFailureToastShown = false
+                }
                 .addOnFailureListener { e ->
                     fusedMockOn = false
                     Log.w(TAG, "Fused mock mode could not be enabled", e)
+                    showFusedMockFailure()
                 }
         } catch (e: Throwable) {
             fusedMockOn = false
             Log.w(TAG, "Fused mock mode threw", e)
+            showFusedMockFailure()
+        }
+    }
+
+    // Fused mock failure is now visible to the user (one toast per
+    // mocking session), not just a log line: without fused mocking some
+    // apps fall back to the real fused provider and the fix looks stale.
+    private fun showFusedMockFailure() {
+        if (fusedMockFailureToastShown) return
+        fusedMockFailureToastShown = true
+        mainHandler.post {
+            Toast.makeText(
+                applicationContext,
+                "Fused লোকেশন মক চালু করা যায়নি — কিছু অ্যাপে লোকেশন কম নির্ভুল হতে পারে",
+                Toast.LENGTH_LONG
+            ).show()
         }
     }
 
@@ -379,7 +400,9 @@ class MockLocationService : Service() {
         if (fusedMockOn) {
             try {
                 fusedClient?.setMockLocation(buildLocation("fused", lat, lng, timeMs, elapsedNs))
-            } catch (_: Throwable) { }
+            } catch (e: Throwable) {
+                Log.w(TAG, "Fused setMockLocation failed", e)
+            }
         }
     }
 

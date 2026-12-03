@@ -13,16 +13,23 @@ object NotificationHelper {
 
     fun ensureChannel(context: Context) {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (manager.getNotificationChannel(CHANNEL_ID) == null) {
-            val channel = NotificationChannel(
-                CHANNEL_ID, "Fake GPS Status", NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = "লোকেশন সক্রিয় থাকা অবস্থায় কুইক-সুইচ নোটিফিকেশন"
-                lightColor = Color.parseColor("#0D9488")
-                setShowBadge(false)
-            }
-            manager.createNotificationChannel(channel)
+        // A foreground service MUST show a notification — Android does not
+        // allow removing it while the service runs. The quietest the OS
+        // allows is IMPORTANCE_MIN: no status-bar icon, no sound, no
+        // vibration, collapsed in the shade. A channel's importance cannot
+        // be lowered after creation, so delete and recreate it to apply MIN
+        // on devices that already have the old LOW channel.
+        manager.deleteNotificationChannel(CHANNEL_ID)
+        val channel = NotificationChannel(
+            CHANNEL_ID, "Fake GPS Status", NotificationManager.IMPORTANCE_MIN
+        ).apply {
+            description = "মক লোকেশন সার্ভিস চলছে"
+            lightColor = Color.parseColor("#0D9488")
+            setShowBadge(false)
+            setSound(null, null)
+            enableVibration(false)
         }
+        manager.createNotificationChannel(channel)
     }
 
     fun build(
@@ -39,39 +46,19 @@ object NotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val builder = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_menu_mylocation)
+        // Minimal foreground notification: small icon + one short line,
+        // silent, no action buttons. The service is controlled from the
+        // app / floating bubble instead.
+        return NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_tile_location)
             .setContentTitle("Fake GPS")
             .setContentText(if (active) "সক্রিয় — $activeName" else "বন্ধ আছে")
             .setContentIntent(openAppPending)
             .setOngoing(active)
             .setOnlyAlertOnce(true)
+            .setSilent(true)
             .setColor(Color.parseColor("#0D9488"))
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-
-        saved.take(2).forEachIndexed { index, loc ->
-            val switchIntent = Intent(context, NotificationActionReceiver::class.java).apply {
-                action = MockLocationService.ACTION_SWITCH
-                putExtra(MockLocationService.EXTRA_LAT, loc.lat)
-                putExtra(MockLocationService.EXTRA_LNG, loc.lng)
-                putExtra(MockLocationService.EXTRA_NAME, loc.name)
-            }
-            val switchPending = PendingIntent.getBroadcast(
-                context, 100 + index, switchIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-            builder.addAction(0, loc.name, switchPending)
-        }
-
-        val toggleIntent = Intent(context, NotificationActionReceiver::class.java).apply {
-            action = if (active) MockLocationService.ACTION_STOP else MockLocationService.ACTION_START
-        }
-        val togglePending = PendingIntent.getBroadcast(
-            context, 999, toggleIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        builder.addAction(0, if (active) "বন্ধ করুন" else "চালু করুন", togglePending)
-
-        return builder.build()
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .build()
     }
 }

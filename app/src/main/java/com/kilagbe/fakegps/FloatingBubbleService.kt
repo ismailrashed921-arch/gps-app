@@ -93,11 +93,21 @@ class FloatingBubbleService : Service() {
     }
 
     private fun buildNotification(): android.app.Notification {
+        // A foreground service MUST show a notification — it cannot be
+        // removed while the service runs. Quietest allowed: IMPORTANCE_MIN
+        // (no status-bar icon, no sound, no vibration). The channel's
+        // importance cannot be lowered after creation, so delete and
+        // recreate it to apply MIN on devices with the old LOW channel.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val manager = getSystemService(NotificationManager::class.java)
+            manager.deleteNotificationChannel(CHANNEL_ID)
             val channel = NotificationChannel(
-                CHANNEL_ID, "ব্যাকগ্রাউন্ড সার্ভিস", NotificationManager.IMPORTANCE_LOW
-            )
+                CHANNEL_ID, "ব্যাকগ্রাউন্ড সার্ভিস", NotificationManager.IMPORTANCE_MIN
+            ).apply {
+                setShowBadge(false)
+                setSound(null, null)
+                enableVibration(false)
+            }
             manager.createNotificationChannel(channel)
         }
         val openIntent = Intent(this, MainActivity::class.java)
@@ -109,7 +119,9 @@ class FloatingBubbleService : Service() {
             .setContentTitle("সার্ভিস চালু আছে")
             .setContentIntent(pendingIntent)
             .setOngoing(true)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
             .build()
     }
 
