@@ -618,186 +618,169 @@ fun MapScreen(repo: LocationRepository, onMockDisabled: () -> Unit) {
         map.invalidate()
     }
 
-    Box(Modifier.fillMaxSize()) {
-        AndroidView(
-            modifier = Modifier.fillMaxSize(),
-            factory = { ctx ->
-                MapView(ctx).apply {
-                    try {
-                        // Plain key-free tiles, standard z/x/y order.
-                        // The wmflabs bw-mapnik grayscale tiles were tried first
-                        // but the host is unreachable, so standard OpenStreetMap
-                        // MAPNIK tiles are used instead (verified live, no key,
-                        // no watermark). The dark V2 theme is kept around the map.
-                        // CARTO dark_all is NOT used: it now returns an
-                        // "API KEY REQUIRED" watermark tile without a key.
-                        setTileSource(
-                            XYTileSource(
-                                "OSMMapnik", 0, 19, 256, ".png",
-                                arrayOf("https://tile.openstreetmap.org/")
-                            )
-                        )
-                    } catch (_: Exception) {
-                        setTileSource(TileSourceFactory.MAPNIK)
+    // Map takes only the top ~55% of the screen now; the controls live in
+    // a solid panel below it instead of floating over the map.
+    fun goToRealLocation() {
+        scope.launch {
+            if (locked) {
+                val real = repo.getRealLocation()
+                if (real != null) {
+                    centerLat = real.first
+                    centerLng = real.second
+                    jumpTarget = JumpTarget(GeoPoint(real.first, real.second))
+                } else {
+                    fetchBestLocation(context) { loc ->
+                        val lat = loc.latitude
+                        val lng = loc.longitude
+                        gpsAccuracy = loc.accuracy
+                        centerLat = lat
+                        centerLng = lng
+                        jumpTarget = JumpTarget(GeoPoint(lat, lng))
                     }
-                    setMultiTouchControls(true)
-                    controller.setZoom(15.0)
-                    controller.setCenter(GeoPoint(centerLat, centerLng))
-                    addMapListener(object : org.osmdroid.events.MapListener {
-                        override fun onScroll(event: org.osmdroid.events.ScrollEvent?): Boolean {
-                            val c = mapCenter
-                            centerLat = c.latitude
-                            centerLng = c.longitude
-                            return true
-                        }
-                        override fun onZoom(event: org.osmdroid.events.ZoomEvent?): Boolean = false
-                    })
-                    mapViewRef = this
                 }
-            }
-        )
-
-        Icon(
-            Icons.Filled.LocationOn,
-            contentDescription = null,
-            tint = if (locked) Emerald else Muted,
-            modifier = Modifier.align(Alignment.Center).size(40.dp)
-        )
-
-        Surface(
-            modifier = Modifier.align(Alignment.TopCenter).padding(top = 14.dp),
-            shape = RoundedCornerShape(50),
-            color = GlassCard.copy(alpha = 0.72f),
-            border = glassBorder(),
-            shadowElevation = 4.dp
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
-            ) {
-                Box(
-                    Modifier
-                        .size(8.dp)
-                        .background(if (locked) Emerald else Muted, CircleShape)
-                )
-                Spacer(Modifier.width(8.dp))
-                Column {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            if (locked) "সক্রিয় — $activeName" else "লাইভ লোকেশন",
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = TextPrimary
-                        )
-                        if (locked) {
-                            Spacer(Modifier.width(8.dp))
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = Amber.copy(alpha = 0.15f)
-                            ) {
-                                Text(
-                                    "● LIVE " + String.format(
-                                        java.util.Locale.US,
-                                        "%02d:%02d",
-                                        mockElapsedSec / 60,
-                                        mockElapsedSec % 60
-                                    ),
-                                    fontSize = 9.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Amber,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                )
-                            }
-                        }
-                    }
-                    Text(
-                        String.format(java.util.Locale.US, "%.5f, %.5f", centerLat, centerLng),
-                        fontSize = 10.5.sp,
-                        color = TextSecondary
-                    )
-                    val acc = gpsAccuracy
-                    if (locked) {
-                        Text(
-                            "Accuracy ±3 মি.",
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Emerald
-                        )
-                    } else if (acc != null) {
-                        Text(
-                            "GPS accuracy: ±${acc.toInt()} মি." + if (acc > 30f) " (সিগন্যাল দুর্বল)" else "",
-                            fontSize = 10.sp,
-                            color = if (acc > 30f) Danger else Emerald
-                        )
-                    }
+            } else {
+                fetchBestLocation(context) { loc ->
+                    val lat = loc.latitude
+                    val lng = loc.longitude
+                    gpsAccuracy = loc.accuracy
+                    centerLat = lat
+                    centerLng = lng
+                    jumpTarget = JumpTarget(GeoPoint(lat, lng))
+                    scope.launch { repo.setRealLocation(lat, lng) }
                 }
             }
         }
+    }
 
-        Surface(
-            modifier = Modifier.align(Alignment.TopEnd).padding(top = 70.dp, end = 12.dp),
-            shape = RoundedCornerShape(16.dp),
-            color = GlassCard.copy(alpha = 0.72f),
-            border = glassBorder(),
-            shadowElevation = 4.dp
+    Column(Modifier.fillMaxSize().background(BgColor)) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .weight(1.2f)
         ) {
-            Column(modifier = Modifier.width(44.dp)) {
-                IconButton(onClick = { showDialog = true }, modifier = Modifier.size(44.dp)) {
-                    Icon(Icons.Filled.Tag, contentDescription = "কোঅর্ডিনেট বসান", tint = Emerald, modifier = Modifier.size(19.dp))
-                }
-                HorizontalDivider(color = BorderColor, modifier = Modifier.width(44.dp))
-                IconButton(
-                    onClick = {
-                        scope.launch {
-                            if (locked) {
-                                val real = repo.getRealLocation()
-                                if (real != null) {
-                                    centerLat = real.first
-                                    centerLng = real.second
-                                    jumpTarget = JumpTarget(GeoPoint(real.first, real.second))
-                                } else {
-                                    fetchBestLocation(context) { loc ->
-                                        val lat = loc.latitude
-                                        val lng = loc.longitude
-                                        gpsAccuracy = loc.accuracy
-                                        centerLat = lat
-                                        centerLng = lng
-                                        jumpTarget = JumpTarget(GeoPoint(lat, lng))
-                                    }
-                                }
-                            } else {
-                                fetchBestLocation(context) { loc ->
-                                    val lat = loc.latitude
-                                    val lng = loc.longitude
-                                    gpsAccuracy = loc.accuracy
-                                    centerLat = lat
-                                    centerLng = lng
-                                    jumpTarget = JumpTarget(GeoPoint(lat, lng))
-                                    scope.launch { repo.setRealLocation(lat, lng) }
-                                }
-                            }
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    MapView(ctx).apply {
+                        try {
+                            // Plain key-free tiles, standard z/x/y order.
+                            // The wmflabs bw-mapnik grayscale tiles were tried first
+                            // but the host is unreachable, so standard OpenStreetMap
+                            // MAPNIK tiles are used instead (verified live, no key,
+                            // no watermark). The dark V2 theme is kept around the map.
+                            // CARTO dark_all is NOT used: it now returns an
+                            // "API KEY REQUIRED" watermark tile without a key.
+                            setTileSource(
+                                XYTileSource(
+                                    "OSMMapnik", 0, 19, 256, ".png",
+                                    arrayOf("https://tile.openstreetmap.org/")
+                                )
+                            )
+                        } catch (_: Exception) {
+                            setTileSource(TileSourceFactory.MAPNIK)
                         }
-                    },
-                    modifier = Modifier.size(44.dp)
-                ) {
-                    Icon(Icons.Filled.MyLocation, contentDescription = "বর্তমান লোকেশনে যান", tint = Emerald, modifier = Modifier.size(19.dp))
+                        setMultiTouchControls(true)
+                        controller.setZoom(15.0)
+                        controller.setCenter(GeoPoint(centerLat, centerLng))
+                        addMapListener(object : org.osmdroid.events.MapListener {
+                            override fun onScroll(event: org.osmdroid.events.ScrollEvent?): Boolean {
+                                val c = mapCenter
+                                centerLat = c.latitude
+                                centerLng = c.longitude
+                                return true
+                            }
+                            override fun onZoom(event: org.osmdroid.events.ZoomEvent?): Boolean = false
+                        })
+                        mapViewRef = this
+                    }
                 }
-            }
+            )
+
+            Icon(
+                Icons.Filled.LocationOn,
+                contentDescription = null,
+                tint = if (locked) Emerald else Muted,
+                modifier = Modifier.align(Alignment.Center).size(40.dp)
+            )
         }
 
         Surface(
             modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
-            shape = SheetShape,
-            color = GlassCard.copy(alpha = 0.72f),
-            border = glassBorder(),
-            shadowElevation = 12.dp
+                .fillMaxWidth()
+                .weight(1f),
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+            color = SurfaceRaised,
+            shadowElevation = 8.dp
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                // Status card — used to float over the map as a glass pill.
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier
+                            .size(8.dp)
+                            .background(if (locked) Emerald else Muted, CircleShape)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Column {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                if (locked) "সক্রিয় — $activeName" else "লাইভ লোকেশন",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = TextPrimary
+                            )
+                            if (locked) {
+                                Spacer(Modifier.width(8.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = Amber.copy(alpha = 0.15f)
+                                ) {
+                                    Text(
+                                        "● LIVE " + String.format(
+                                            java.util.Locale.US,
+                                            "%02d:%02d",
+                                            mockElapsedSec / 60,
+                                            mockElapsedSec % 60
+                                        ),
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Amber,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            String.format(java.util.Locale.US, "%.5f, %.5f", centerLat, centerLng),
+                            fontSize = 10.5.sp,
+                            color = TextSecondary
+                        )
+                        val acc = gpsAccuracy
+                        if (locked) {
+                            Text(
+                                "Accuracy ±3 মি.",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Emerald
+                            )
+                        } else if (acc != null) {
+                            Text(
+                                "GPS accuracy: ±${acc.toInt()} মি." + if (acc > 30f) " (সিগন্যাল দুর্বল)" else "",
+                                fontSize = 10.sp,
+                                color = if (acc > 30f) Danger else Emerald
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(16.dp))
+
                 if (locked) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
@@ -820,6 +803,7 @@ fun MapScreen(repo: LocationRepository, onMockDisabled: () -> Unit) {
                     }
                     Spacer(Modifier.height(12.dp))
                 }
+
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -866,6 +850,37 @@ fun MapScreen(repo: LocationRepository, onMockDisabled: () -> Unit) {
                                 Text("সেট করুন", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color.White)
                             }
                         }
+                    }
+                }
+
+                Spacer(Modifier.height(16.dp))
+
+                // Map tools — used to float over the map as a glass rail.
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    OutlinedButton(
+                        onClick = { showDialog = true },
+                        modifier = Modifier.weight(1f),
+                        border = BorderStroke(1.dp, BorderColor),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Emerald)
+                    ) {
+                        Icon(Icons.Filled.Tag, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("কোঅর্ডিনেট", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(
+                        onClick = { goToRealLocation() },
+                        modifier = Modifier.weight(1f),
+                        border = BorderStroke(1.dp, BorderColor),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Emerald)
+                    ) {
+                        Icon(Icons.Filled.MyLocation, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("আমার লোকেশন", fontSize = 13.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
