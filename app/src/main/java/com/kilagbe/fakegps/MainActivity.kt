@@ -1288,8 +1288,8 @@ fun SettingsIconRow(
     title: String,
     description: String? = null,
     checked: Boolean,
-    onChange: (Boolean) -> Unit,
-    tileColor: Color = Emerald
+    tileColor: Color = Emerald,
+    onChange: (Boolean) -> Unit
 ) {
     Row(
         Modifier
@@ -1326,8 +1326,8 @@ fun SettingsActionRow(
     title: String,
     description: String? = null,
     buttonText: String,
-    onClick: () -> Unit,
-    tileColor: Color = Emerald
+    tileColor: Color = Emerald,
+    onClick: () -> Unit
 ) {
     Row(
         Modifier
