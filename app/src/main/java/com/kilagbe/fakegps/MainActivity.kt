@@ -147,29 +147,6 @@ fun MockNotEnabledDialog(onDismiss: () -> Unit, onOpenSettings: () -> Unit) {
 }
 
 @Composable
-fun BatteryOptimizationDialog(onDismiss: () -> Unit, onOpenSettings: () -> Unit) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("ব্যাটারি অপ্টিমাইজেশন বন্ধ করুন") },
-        text = {
-            Text(
-                "এই ফোনে ব্যাটারি সেভিং মোড অ্যাপটার ব্যাকগ্রাউন্ড সার্ভিস মাঝেমাঝে বন্ধ করে দিচ্ছে, " +
-                    "যার কারণে লোকেশন নিজে থেকে বন্ধ হয়ে আবার চালু হয়ে যাচ্ছে।\n\n" +
-                    "এটা ঠিক করতে পরের স্ক্রিনে \"No restrictions\" বা \"Battery saver থেকে বাদ দিন\" বেছে নাও।",
-                fontSize = 13.sp,
-                color = TextSecondary
-            )
-        },
-        confirmButton = {
-            TextButton(onClick = onOpenSettings) { Text("সেটিংসে যান", color = Teal, fontWeight = FontWeight.Bold) }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("পরে করবো") }
-        }
-    )
-}
-
-@Composable
 fun CrashLogDialog(context: Context) {
     val crashLogFile = remember { File(context.filesDir, "crash_log.txt") }
     var crashLogContent by remember { mutableStateOf<String?>(null) }
@@ -337,13 +314,6 @@ fun AppRoot() {
         }
     }
 
-    var showBatteryDialog by remember { mutableStateOf(false) }
-    LaunchedEffect(permissionsGranted) {
-        if (permissionsGranted && !BatteryOptHelper.isIgnoringBatteryOptimizations(context)) {
-            showBatteryDialog = true
-        }
-    }
-
     val bubbleEnabledRoot by repo.bubbleEnabledFlow.collectAsState(initial = false)
     LaunchedEffect(bubbleEnabledRoot) {
         if (bubbleEnabledRoot && Settings.canDrawOverlays(context)) {
@@ -420,15 +390,6 @@ fun AppRoot() {
         )
     }
 
-    if (showBatteryDialog) {
-        BatteryOptimizationDialog(
-            onDismiss = { showBatteryDialog = false },
-            onOpenSettings = {
-                showBatteryDialog = false
-                BatteryOptHelper.requestIgnoreBatteryOptimizations(context)
-            }
-        )
-    }
 }
 
 fun trySetMock(context: Context, lat: Double, lng: Double, name: String, onMockDisabled: () -> Unit) {
