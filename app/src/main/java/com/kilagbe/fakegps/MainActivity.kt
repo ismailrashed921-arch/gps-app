@@ -56,8 +56,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.osmdroid.config.Configuration
+import org.osmdroid.tileprovider.MapTile
+import org.osmdroid.tileprovider.tilesource.OnlineTileSourceBase
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory
-import org.osmdroid.tileprovider.tilesource.XYTileSource
 import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.Marker
@@ -597,11 +598,22 @@ fun MapScreen(repo: LocationRepository, onMockDisabled: () -> Unit) {
             factory = { ctx ->
                 MapView(ctx).apply {
                     try {
+                        // Dark raster tiles that work WITHOUT any API key.
+                        // CARTO dark_all (basemaps.cartocdn.com) now returns an
+                        // "API KEY REQUIRED" watermark tile instead of map tiles,
+                        // so it can no longer be used key-free.
+                        // Esri World Dark Gray serves real dark tiles key-free
+                        // (verified live over Dhaka). Its endpoint expects
+                        // z/y/x order, hence the custom tile source.
                         setTileSource(
-                            XYTileSource(
-                                "CartoDBDarkMatter", 0, 19, 256, ".png",
-                                arrayOf("https://basemaps.cartocdn.com/dark_all/")
-                            )
+                            object : OnlineTileSourceBase(
+                                "EsriDarkGray", 0, 19, 256, ".jpg",
+                                arrayOf("https://services.arcgisonline.com/arcgis/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/")
+                            ) {
+                                override fun getTileURLString(pTile: MapTile): String {
+                                    return baseUrl + pTile.zoomLevel + "/" + pTile.y + "/" + pTile.x + imageFilenameEnding
+                                }
+                            }
                         )
                     } catch (_: Exception) {
                         setTileSource(TileSourceFactory.MAPNIK)
