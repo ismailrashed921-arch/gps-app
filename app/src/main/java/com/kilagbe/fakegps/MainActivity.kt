@@ -504,6 +504,10 @@ fun MapScreen(repo: LocationRepository, onMockDisabled: () -> Unit) {
     var activeMarker by remember { mutableStateOf<Marker?>(null) }
     var initialCentered by remember { mutableStateOf(false) }
     var mockElapsedSec by remember { mutableStateOf(0) }
+    val savedLocations by repo.savedLocationsFlow.collectAsState(initial = emptyList())
+
+    val activeState by repo.activeStateFlow.collectAsState(initial = Triple(false, 23.8103, 90.4125))
+    val locked = activeState.first
     LaunchedEffect(locked) {
         if (!locked) return@LaunchedEffect
         mockElapsedSec = 0
@@ -512,10 +516,6 @@ fun MapScreen(repo: LocationRepository, onMockDisabled: () -> Unit) {
             mockElapsedSec++
         }
     }
-    val savedLocations by repo.savedLocationsFlow.collectAsState(initial = emptyList())
-
-    val activeState by repo.activeStateFlow.collectAsState(initial = Triple(false, 23.8103, 90.4125))
-    val locked = activeState.first
     val activePinLatLng: Pair<Double, Double>? =
         if (activeState.first) Pair(activeState.second, activeState.third) else null
     val activeName = savedLocations.firstOrNull {
@@ -1196,9 +1196,9 @@ fun SavedScreen(repo: LocationRepository, saved: List<SavedLocation>, onMockDisa
                             Box(
                                 Modifier
                                     .size(40.dp)
-                                    .background(
-                                        if (isActive) PrimaryGradient else SurfaceRaised,
-                                        RoundedCornerShape(12.dp)
+                                    .then(
+                                        if (isActive) Modifier.background(PrimaryGradient, RoundedCornerShape(12.dp))
+                                        else Modifier.background(SurfaceRaised, RoundedCornerShape(12.dp))
                                     ),
                                 contentAlignment = Alignment.Center
                             ) {
