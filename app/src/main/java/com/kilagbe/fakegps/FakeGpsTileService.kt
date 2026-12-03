@@ -10,33 +10,62 @@ import android.view.Gravity
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class FakeGpsTileService : TileService() {
+
+    // DataStore reads are suspending and must never block the main thread
+    // (the old runBlocking calls here could freeze the UI and delay the
+    // process main thread enough to trip foreground-service timeouts).
+    // State is cached in memory and refreshed asynchronously.
+    private val tileScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var cachedSaved: List<SavedLocation> = emptyList()
+    private var cachedActive: Triple<Boolean, Double, Double> =
+        Triple(false, 23.8103, 90.4125)
 
     override fun onStartListening() {
         super.onStartListening()
         refreshTile()
     }
 
+    override fun onDestroy() {
+        super.onDestroy()
+        tileScope.cancel()
+    }
+
     override fun onClick() {
         super.onClick()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            showDialog(buildDialog())
-        } else {
-            val intent = android.content.Intent(this, MainActivity::class.java).apply {
-                flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK
+        // Load the data first, then show the dialog — never block the
+        // main thread waiting for DataStore.
+        tileScope.launch {
+            val repo = LocationRepository(applicationContext)
+            val saved = withContext(Dispatchers.IO) { repo.getSavedLocations() }
+            val active = withContext(Dispatchers.IO) { repo.activeStateFlow.first() }
+            cachedSaved = saved
+            cachedActive = active
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                showDialog(buildDialog(saved, active))
+            } else {
+                val intent = android.content.Intent(this@FakeGpsTileService, MainActivity::class.java).apply {
+                    flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK
+                }
+                startActivityAndCollapse(intent)
             }
-            startActivityAndCollapse(intent)
         }
     }
 
-    private fun buildDialog(): Dialog {
+    private fun buildDialog(
+        saved: List<SavedLocation>,
+        activeState: Triple<Boolean, Double, Double>
+    ): Dialog {
         val ctx = this
-        val repo = LocationRepository(applicationContext)
-        val saved = runBlocking { repo.getSavedLocations() }
-        val (active, activeLat, activeLng) = runBlocking { repo.activeStateFlow.first() }
+        val (active, activeLat, activeLng) = activeState
 
         val dialog = Dialog(ctx)
         dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
@@ -122,12 +151,15 @@ class FakeGpsTileService : TileService() {
     }
 
     private fun refreshTile() {
-        val repo = LocationRepository(applicationContext)
-        val (active, _, _) = runBlocking { repo.activeStateFlow.first() }
-        qsTile?.let { t ->
-            t.state = if (active) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
-            t.label = "Fake GPS"
-            t.updateTile()
+        tileScope.launch {
+            val repo = LocationRepository(applicationContext)
+            val state = withContext(Dispatchers.IO) { repo.activeStateFlow.first() }
+            cachedActive = state
+            qsTile?.let { t ->
+                t.state = if (state.first) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
+                t.label = "Fake GPS"
+                t.updateTile()
+            }
         }
     }
 }

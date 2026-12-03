@@ -2,6 +2,7 @@ package com.kilagbe.fakegps
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.ForegroundServiceStartNotAllowedException
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -20,6 +21,7 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -49,6 +51,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.kilagbe.fakegps.ui.*
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.osmdroid.config.Configuration
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory
@@ -61,6 +64,9 @@ import java.util.Date
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Required for targetSdk 35: activities are edge-to-edge by default.
+        // Scaffold already applies the system-bar insets to its content.
+        enableEdgeToEdge()
 
         val defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
@@ -310,11 +316,23 @@ fun AppRoot() {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    // Restore a mock that was active before a reboot / process kill.
+    // BootReceiver deliberately does not start services from the background
+    // (Android 12+), so the foreground app restores it here, once.
+    var mockRestored by remember { mutableStateOf(false) }
     LaunchedEffect(permissionsGranted) {
         if (permissionsGranted) {
             val restored = repo.restoreFromBackupIfEmpty()
             if (restored) {
                 Toast.makeText(context, "আগের সেভ করা লোকেশন ফিরিয়ে আনা হয়েছে", Toast.LENGTH_LONG).show()
+            }
+            if (!mockRestored) {
+                mockRestored = true
+                val (active, lat, lng) = repo.activeStateFlow.first()
+                val name = repo.activeNameFlow.first()
+                if (active && isMockLocationAllowed(context)) {
+                    startMock(context, lat, lng, name.ifBlank { "কাস্টম" })
+                }
             }
         }
     }
@@ -329,7 +347,13 @@ fun AppRoot() {
     val bubbleEnabledRoot by repo.bubbleEnabledFlow.collectAsState(initial = false)
     LaunchedEffect(bubbleEnabledRoot) {
         if (bubbleEnabledRoot && Settings.canDrawOverlays(context)) {
-            startBubble(context)
+            // Only start the bubble while the app is in the foreground.
+            // This effect also fires when the process is recreated in the
+            // background (e.g. after Vivo killed it); starting a foreground
+            // service from there crashes on Android 12+.
+            if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                startBubble(context)
+            }
         } else {
             stopBubble(context)
         }
@@ -422,7 +446,14 @@ fun startMock(context: android.content.Context, lat: Double, lng: Double, name: 
         putExtra(MockLocationService.EXTRA_LNG, lng)
         putExtra(MockLocationService.EXTRA_NAME, name)
     }
-    ContextCompat.startForegroundService(context, intent)
+    try {
+        ContextCompat.startForegroundService(context, intent)
+    } catch (_: ForegroundServiceStartNotAllowedException) {
+        // App is in the background (Android 12+): the service cannot be
+        // started from here. The user must open the app and try again.
+        Toast.makeText(context, "অ্যাপ খুলে আবার চালু করুন", Toast.LENGTH_LONG).show()
+    } catch (_: Exception) {
+    }
 }
 
 fun stopMock(context: android.content.Context) {
@@ -441,11 +472,21 @@ fun startAutoCycle(context: android.content.Context, minutes: Int) {
         action = MockLocationService.ACTION_START_CYCLE
         putExtra(MockLocationService.EXTRA_INTERVAL_MINUTES, minutes)
     }
-    ContextCompat.startForegroundService(context, intent)
+    try {
+        ContextCompat.startForegroundService(context, intent)
+    } catch (_: ForegroundServiceStartNotAllowedException) {
+        Toast.makeText(context, "অ্যাপ খুলে আবার চালু করুন", Toast.LENGTH_LONG).show()
+    } catch (_: Exception) {
+    }
 }
 
 fun startBubble(context: android.content.Context) {
-    ContextCompat.startForegroundService(context, Intent(context, FloatingBubbleService::class.java))
+    try {
+        ContextCompat.startForegroundService(context, Intent(context, FloatingBubbleService::class.java))
+    } catch (_: Exception) {
+        // Starting from the background is refused on Android 12+; the
+        // bubble is restored the next time the app is opened.
+    }
 }
 
 fun stopBubble(context: android.content.Context) {

@@ -6,3 +6,6 @@ local.properties
 *.iml
 .DS_Store
 captures/
+# Never commit keystores — release signing comes from CI/local properties.
+*.keystore
+*.jks

@@ -11,6 +11,12 @@ class NotificationActionReceiver : BroadcastReceiver() {
             action = intent.action
             putExtras(intent)
         }
-        ContextCompat.startForegroundService(context, serviceIntent)
+        // Notification actions are user interaction, but a background start
+        // can still be refused on Android 12+ — never let it crash the
+        // receiver; the service itself reports the failure to the user.
+        try {
+            ContextCompat.startForegroundService(context, serviceIntent)
+        } catch (_: Exception) {
+        }
     }
 }

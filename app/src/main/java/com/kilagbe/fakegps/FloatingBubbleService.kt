@@ -5,6 +5,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
@@ -20,6 +21,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -56,7 +58,12 @@ class FloatingBubbleService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        startForeground(NOTIF_ID, buildNotification())
+        // Promote to foreground FIRST, before any other work: Android kills
+        // the service with ForegroundServiceDidNotStartInTimeException if
+        // startForeground() is not called within seconds of
+        // startForegroundService() — and on Vivo the process start itself
+        // can eat most of that window.
+        promoteToForeground()
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         repo = LocationRepository(applicationContext)
         addOverlay()
@@ -64,15 +71,32 @@ class FloatingBubbleService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        try { startForeground(NOTIF_ID, buildNotification()) } catch (_: Exception) { }
+        // Also promote here: onStartCommand can run without onCreate
+        // (service already created), and must still foreground immediately.
+        promoteToForeground()
         return START_STICKY
+    }
+
+    private fun promoteToForeground() {
+        try {
+            ServiceCompat.startForeground(
+                this,
+                NOTIF_ID,
+                buildNotification(),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            )
+        } catch (_: Exception) {
+            // Started from the background (Android 12+): the system will
+            // not let this service run. Stop quietly instead of crashing.
+            stopSelf()
+        }
     }
 
     private fun buildNotification(): android.app.Notification {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val manager = getSystemService(NotificationManager::class.java)
             val channel = NotificationChannel(
-                CHANNEL_ID, "ব্যাকগ্রাউন্ড সার্ভিস", NotificationManager.IMPORTANCE_MIN
+                CHANNEL_ID, "ব্যাকগ্রাউন্ড সার্ভিস", NotificationManager.IMPORTANCE_LOW
             )
             manager.createNotificationChannel(channel)
         }
@@ -81,11 +105,11 @@ class FloatingBubbleService : Service() {
             this, 0, openIntent, PendingIntent.FLAG_IMMUTABLE
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.presence_online)
+            .setSmallIcon(R.drawable.ic_tile_location)
             .setContentTitle("সার্ভিস চালু আছে")
             .setContentIntent(pendingIntent)
             .setOngoing(true)
-            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
             .build()
     }
 
