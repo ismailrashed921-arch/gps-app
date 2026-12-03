@@ -526,6 +526,23 @@ fun MapScreen(repo: LocationRepository, onMockDisabled: () -> Unit) {
             mockElapsedSec++
         }
     }
+    // Mock বন্ধ হতেই ম্যাপটা আসল লোকেশনে ফিরিয়ে আনো: বন্ধ করার পর
+    // এতদিন কিছুই করা হতো না, তাই ম্যাপ মক জায়গাতেই আটকে থাকত যতক্ষণ
+    // না ব্যবহারকারী নিজে MyLocation চাপত বা অ্যাপ আবার খুলত। এখন বন্ধ
+    // হওয়ার মুহূর্তেই নতুন আসল লোকেশন টেনে ম্যাপ সেন্টার করা হয়।
+    var wasLocked by remember { mutableStateOf(false) }
+    LaunchedEffect(locked) {
+        if (wasLocked && !locked) {
+            fetchBestLocation(context) { loc ->
+                gpsAccuracy = loc.accuracy
+                centerLat = loc.latitude
+                centerLng = loc.longitude
+                jumpTarget = JumpTarget(GeoPoint(loc.latitude, loc.longitude))
+                scope.launch { repo.setRealLocation(loc.latitude, loc.longitude) }
+            }
+        }
+        wasLocked = locked
+    }
     val activePinLatLng: Pair<Double, Double>? =
         if (activeState.first) Pair(activeState.second, activeState.third) else null
     val activeName = savedLocations.firstOrNull {
