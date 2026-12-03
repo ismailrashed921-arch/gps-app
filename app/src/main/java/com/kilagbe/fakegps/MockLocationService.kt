@@ -29,6 +29,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlin.random.Random
+import java.io.File
+import java.util.Date
 
 class MockLocationService : Service() {
 
@@ -76,6 +78,7 @@ class MockLocationService : Service() {
     private var fusedClient: FusedLocationProviderClient? = null
 
     @Volatile private var quietFail = false // set for automatic restores: never toast on failure
+    @Volatile private var lastForegroundError: String? = null // short "Class: message" of the last enterForeground() failure, for diagnostics
 
     @Volatile private var fusedMockOn = false
     @Volatile private var fusedMockFailureToastShown = false
@@ -192,7 +195,14 @@ class MockLocationService : Service() {
 
     private fun failAndStop(message: String) {
         if (!quietFail) {
-            mainHandler.post { Toast.makeText(applicationContext, message, Toast.LENGTH_LONG).show() }
+            // Diagnostics: name the real exception instead of the generic
+            // "background" message, so the user can report what actually failed.
+            val displayMessage = if (message == MSG_FG_FAIL && lastForegroundError != null) {
+                "সার্ভিস চালু হয়নি: $lastForegroundError"
+            } else {
+                message
+            }
+            mainHandler.post { Toast.makeText(applicationContext, displayMessage, Toast.LENGTH_LONG).show() }
         } else {
             Log.w(TAG, "Mock service failed silently (automatic restore): $message")
         }
@@ -212,6 +222,10 @@ class MockLocationService : Service() {
     }
 
     private fun restoreAfterKill() {
+        // Background restart (START_STICKY, null intent): never toast at the
+        // user from here — log only. quietFail is already true for a null
+        // intent, but set it explicitly so this path can never show a toast.
+        quietFail = true
         // The service is already in the foreground by now (see
         // onStartCommand), so these DataStore reads can no longer trip the
         // foreground-service start timeout.
@@ -252,7 +266,17 @@ class MockLocationService : Service() {
             )
             true
         } catch (e: Exception) {
-            Log.e(TAG, "enterForeground failed", e)
+            val shortReason = e.javaClass.simpleName + ": " + (e.message ?: "").take(80)
+            lastForegroundError = shortReason
+            Log.e(TAG, "enterForeground failed: $shortReason", e)
+            // Diagnostics: persist the full stack trace in the same
+            // crash_log.txt the app already writes (see MainActivity's
+            // uncaught handler), so the user can share it.
+            try {
+                val f = File(filesDir, "crash_log.txt")
+                f.appendText("\n---- " + Date().toString() + " enterForeground ----\n")
+                f.appendText(Log.getStackTraceString(e))
+            } catch (_: Exception) { }
             false
         }
     }
