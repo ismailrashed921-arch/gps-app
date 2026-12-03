@@ -44,15 +44,17 @@ fun fetchBestLocation(context: Context, onResult: (Location) -> Unit) {
             return
         }
 
-        val provider = try {
-            when {
-                lm.isProviderEnabled(LocationManager.GPS_PROVIDER) -> LocationManager.GPS_PROVIDER
-                lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER) -> LocationManager.NETWORK_PROVIDER
-                else -> return
-            }
+        // Ask BOTH providers: indoors GPS often never gets a fix, while
+        // Network gives a fast coarse one. First real (non-mock) fix wins.
+        // Previously only the first enabled provider was used, so indoors
+        // the wait could stall on GPS alone.
+        val providers = try {
+            listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
+                .filter { lm.isProviderEnabled(it) }
         } catch (_: Exception) {
             return
         }
+        if (providers.isEmpty()) return
 
         val handler = Handler(Looper.getMainLooper())
         val listener = object : LocationListener {
@@ -64,7 +66,9 @@ fun fetchBestLocation(context: Context, onResult: (Location) -> Unit) {
             }
         }
         try {
-            lm.requestLocationUpdates(provider, 0L, 0f, listener, Looper.getMainLooper())
+            for (provider in providers) {
+                lm.requestLocationUpdates(provider, 0L, 0f, listener, Looper.getMainLooper())
+            }
             handler.postDelayed({
                 try { lm.removeUpdates(listener) } catch (_: Exception) { }
             }, 20_000L)
