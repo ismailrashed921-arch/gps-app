@@ -46,6 +46,7 @@ class FloatingBubbleService : Service() {
     private var menuLocList: LinearLayout? = null
     private var menuStatusText: TextView? = null
     private var bubbleCircle: FrameLayout? = null
+    private var activeDotView: View? = null
     private var params: WindowManager.LayoutParams? = null
 
     private var menuOpen = false
@@ -141,6 +142,15 @@ class FloatingBubbleService : Service() {
         }
     }
 
+    // V2 bubble: dark glass fill, emerald ring when mocking, muted ring idle.
+    private fun bubbleBg(active: Boolean): GradientDrawable {
+        return GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.parseColor("#16233A"))
+            setStroke(dp(3), Color.parseColor(if (active) "#10B981" else "#64748B"))
+        }
+    }
+
     private fun addOverlay() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -150,7 +160,7 @@ class FloatingBubbleService : Service() {
         // ---- menu (hidden initially) ----
         val menu = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = roundedBg("#FFFFFF", 16)
+            background = roundedBg("#16233A", 16).apply { setStroke(dp(1), Color.parseColor("#1AFFFFFF")) }
             elevation = dp(10).toFloat()
             visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(dp(220), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
@@ -164,13 +174,13 @@ class FloatingBubbleService : Service() {
         }
         val titleTv = TextView(this).apply {
             text = "সেভ করা লোকেশন"
-            setTextColor(Color.parseColor("#0F172A"))
+            setTextColor(Color.parseColor("#F1F5F9"))
             textSize = 12.5f
             setTypeface(typeface, android.graphics.Typeface.BOLD)
         }
         val statusTv = TextView(this).apply {
             text = "লোড হচ্ছে..."
-            setTextColor(Color.parseColor("#0D9488"))
+            setTextColor(Color.parseColor("#10B981"))
             textSize = 10.5f
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             setPadding(0, dp(4), 0, 0)
@@ -195,7 +205,7 @@ class FloatingBubbleService : Service() {
         // single full-width stop button
         val stopBtn = TextView(this).apply {
             text = "✕  বন্ধ করুন"
-            setTextColor(Color.parseColor("#DC2626"))
+            setTextColor(Color.parseColor("#F43F5E"))
             textSize = 13f
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             gravity = Gravity.CENTER
@@ -214,11 +224,27 @@ class FloatingBubbleService : Service() {
         val icon = ImageView(this).apply {
             val pad = bubbleSize / 4
             setPadding(pad, pad, pad, pad)
+            setImageResource(R.drawable.ic_tile_location)
+            setColorFilter(Color.WHITE)
         }
+        // Amber dot: visible only while mocking (V2 accent).
+        val activeDot = View(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#F59E0B"))
+                setStroke(dp(2), Color.parseColor("#16233A"))
+            }
+            layoutParams = FrameLayout.LayoutParams(dp(14), dp(14)).apply {
+                gravity = Gravity.TOP or Gravity.END
+            }
+            visibility = View.GONE
+        }
+        activeDotView = activeDot
         val bubble = FrameLayout(this).apply {
-            background = ovalBg("#94A3B8")
+            background = bubbleBg(false)
             layoutParams = LinearLayout.LayoutParams(bubbleSize, bubbleSize)
             addView(icon, FrameLayout.LayoutParams(bubbleSize, bubbleSize))
+            addView(activeDot)
         }
         bubbleCircle = bubble
         root.addView(bubble)
@@ -294,7 +320,7 @@ class FloatingBubbleService : Service() {
 
     private fun divider(): View = View(this).apply {
         layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1))
-        setBackgroundColor(Color.parseColor("#F1F5F4"))
+        setBackgroundColor(Color.parseColor("#1C2C46"))
     }
 
     private fun toggleMenu() {
@@ -347,12 +373,12 @@ class FloatingBubbleService : Service() {
                 isFocusable = true
             }
             val pin = FrameLayout(this).apply {
-                background = ovalBg(if (isThisActive) "#14B8A6" else "#E6FBF7")
+                background = ovalBg(if (isThisActive) "#10B981" else "#1C2C46")
                 layoutParams = LinearLayout.LayoutParams(dp(26), dp(26)).apply { rightMargin = dp(10) }
             }
             val nameTv = TextView(this).apply {
                 text = loc.name
-                setTextColor(if (isThisActive) Color.parseColor("#0D9488") else Color.parseColor("#0F172A"))
+                setTextColor(if (isThisActive) Color.parseColor("#10B981") else Color.parseColor("#F1F5F9"))
                 textSize = 13f
                 setTypeface(typeface, android.graphics.Typeface.BOLD)
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
@@ -362,7 +388,7 @@ class FloatingBubbleService : Service() {
             if (isThisActive) {
                 val check = TextView(this).apply {
                     text = "✓"
-                    setTextColor(Color.parseColor("#14B8A6"))
+                    setTextColor(Color.parseColor("#10B981"))
                     textSize = 14f
                     setTypeface(typeface, android.graphics.Typeface.BOLD)
                 }
@@ -400,12 +426,13 @@ class FloatingBubbleService : Service() {
             "বন্ধ আছে"
         }
         menuStatusText?.setTextColor(
-            Color.parseColor(if (state.first) "#0D9488" else "#64748B")
+            Color.parseColor(if (state.first) "#10B981" else "#94A3B8")
         )
     }
 
     private fun updateBubbleAppearance() {
-        bubbleCircle?.background = ovalBg(if (isActive) "#14B8A6" else "#94A3B8")
+        bubbleCircle?.background = bubbleBg(isActive)
+        activeDotView?.visibility = if (isActive) View.VISIBLE else View.GONE
     }
 
     override fun onDestroy() {
