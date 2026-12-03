@@ -39,6 +39,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
@@ -55,6 +57,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.osmdroid.config.Configuration
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory
+import org.osmdroid.tileprovider.tilesource.XYTileSource
 import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.Marker
@@ -126,6 +129,7 @@ fun openDeveloperOptions(context: Context) {
 @Composable
 fun MockNotEnabledDialog(onDismiss: () -> Unit, onOpenSettings: () -> Unit) {
     AlertDialog(
+        containerColor = SurfaceRaised,
         onDismissRequest = onDismiss,
         title = { Text("Mock Location চালু নাই") },
         text = {
@@ -138,7 +142,7 @@ fun MockNotEnabledDialog(onDismiss: () -> Unit, onOpenSettings: () -> Unit) {
             )
         },
         confirmButton = {
-            TextButton(onClick = onOpenSettings) { Text("ডেভেলপার অপশনে যান", color = Teal, fontWeight = FontWeight.Bold) }
+            TextButton(onClick = onOpenSettings) { Text("ডেভেলপার অপশনে যান", color = Emerald, fontWeight = FontWeight.Bold) }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("বাতিল") }
@@ -161,6 +165,7 @@ fun CrashLogDialog(context: Context) {
     val content = crashLogContent
     if (content != null) {
         AlertDialog(
+            containerColor = SurfaceRaised,
             onDismissRequest = { },
             title = { Text("ক্র্যাশ লগ পাওয়া গেছে") },
             text = {
@@ -176,13 +181,13 @@ fun CrashLogDialog(context: Context) {
                 TextButton(onClick = {
                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     clipboard.setPrimaryClip(ClipData.newPlainText("crash log", content))
-                }) { Text("কপি করুন", color = Teal) }
+                }) { Text("কপি করুন", color = Emerald) }
             },
             dismissButton = {
                 TextButton(onClick = {
                     crashLogFile.delete()
                     crashLogContent = null
-                }) { Text("মুছে ফেলুন", color = Color(0xFFDC2626)) }
+                }) { Text("মুছে ফেলুন", color = Danger) }
             }
         )
     }
@@ -213,7 +218,7 @@ fun PermissionRequestScreen(onRequestClick: () -> Unit, onOpenSettings: () -> Un
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(SurfaceColor)
+            .background(BgColor)
             .padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
@@ -221,7 +226,7 @@ fun PermissionRequestScreen(onRequestClick: () -> Unit, onOpenSettings: () -> Un
         Icon(
             Icons.Filled.LocationOn,
             contentDescription = null,
-            tint = Teal,
+            tint = Emerald,
             modifier = Modifier.size(56.dp)
         )
         Spacer(Modifier.height(16.dp))
@@ -242,13 +247,13 @@ fun PermissionRequestScreen(onRequestClick: () -> Unit, onOpenSettings: () -> Un
         Spacer(Modifier.height(20.dp))
         Button(
             onClick = onRequestClick,
-            colors = ButtonDefaults.buttonColors(containerColor = Teal)
+            colors = ButtonDefaults.buttonColors(containerColor = Emerald)
         ) {
             Text("পারমিশন দিন")
         }
         Spacer(Modifier.height(8.dp))
         TextButton(onClick = onOpenSettings) {
-            Text("অ্যাপ সেটিংস খুলুন", color = Teal)
+            Text("অ্যাপ সেটিংস খুলুন", color = Emerald)
         }
         Text(
             "পারমিশন ডায়ালগ না এলে: সেটিংস → পারমিশন → লোকেশন → \"অ্যাপ ব্যবহারের সময়\" বা \"সবসময়\" বেছে নিন।",
@@ -346,28 +351,59 @@ fun AppRoot() {
     Scaffold(
         containerColor = BgColor,
         bottomBar = {
-            NavigationBar(containerColor = SurfaceColor) {
-                NavigationBarItem(
-                    selected = tab == "map",
-                    onClick = { tab = "map" },
-                    icon = { Icon(Icons.Filled.Map, contentDescription = null) },
-                    label = { Text("ম্যাপ") },
-                    colors = NavigationBarItemDefaults.colors(selectedIconColor = Teal, selectedTextColor = Teal)
-                )
-                NavigationBarItem(
-                    selected = tab == "saved",
-                    onClick = { tab = "saved" },
-                    icon = { Icon(Icons.Filled.Bookmark, contentDescription = null) },
-                    label = { Text("সেভড") },
-                    colors = NavigationBarItemDefaults.colors(selectedIconColor = Teal, selectedTextColor = Teal)
-                )
-                NavigationBarItem(
-                    selected = tab == "settings",
-                    onClick = { tab = "settings" },
-                    icon = { Icon(Icons.Filled.Settings, contentDescription = null) },
-                    label = { Text("সেটিংস") },
-                    colors = NavigationBarItemDefaults.colors(selectedIconColor = Teal, selectedTextColor = Teal)
-                )
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, bottom = 20.dp),
+                shape = RoundedCornerShape(50),
+                color = GlassCard.copy(alpha = 0.72f),
+                border = glassBorder(),
+                shadowElevation = 12.dp
+            ) {
+                NavigationBar(
+                    containerColor = Color.Transparent,
+                    tonalElevation = 0.dp
+                ) {
+                    NavigationBarItem(
+                        selected = tab == "map",
+                        onClick = { tab = "map" },
+                        icon = { Icon(Icons.Filled.Map, contentDescription = null) },
+                        label = { Text("ম্যাপ") },
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = Emerald,
+                            selectedTextColor = Emerald,
+                            unselectedIconColor = Muted,
+                            unselectedTextColor = Muted,
+                            indicatorColor = Emerald.copy(alpha = 0.15f)
+                        )
+                    )
+                    NavigationBarItem(
+                        selected = tab == "saved",
+                        onClick = { tab = "saved" },
+                        icon = { Icon(Icons.Filled.Bookmark, contentDescription = null) },
+                        label = { Text("সেভড") },
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = Emerald,
+                            selectedTextColor = Emerald,
+                            unselectedIconColor = Muted,
+                            unselectedTextColor = Muted,
+                            indicatorColor = Emerald.copy(alpha = 0.15f)
+                        )
+                    )
+                    NavigationBarItem(
+                        selected = tab == "settings",
+                        onClick = { tab = "settings" },
+                        icon = { Icon(Icons.Filled.Settings, contentDescription = null) },
+                        label = { Text("সেটিংস") },
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = Emerald,
+                            selectedTextColor = Emerald,
+                            unselectedIconColor = Muted,
+                            unselectedTextColor = Muted,
+                            indicatorColor = Emerald.copy(alpha = 0.15f)
+                        )
+                    )
+                }
             }
         }
     ) { padding ->
@@ -467,6 +503,15 @@ fun MapScreen(repo: LocationRepository, onMockDisabled: () -> Unit) {
     var gpsAccuracy by remember { mutableStateOf<Float?>(null) }
     var activeMarker by remember { mutableStateOf<Marker?>(null) }
     var initialCentered by remember { mutableStateOf(false) }
+    var mockElapsedSec by remember { mutableStateOf(0) }
+    LaunchedEffect(locked) {
+        if (!locked) return@LaunchedEffect
+        mockElapsedSec = 0
+        while (true) {
+            delay(1000)
+            mockElapsedSec++
+        }
+    }
     val savedLocations by repo.savedLocationsFlow.collectAsState(initial = emptyList())
 
     val activeState by repo.activeStateFlow.collectAsState(initial = Triple(false, 23.8103, 90.4125))
@@ -551,7 +596,16 @@ fun MapScreen(repo: LocationRepository, onMockDisabled: () -> Unit) {
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
                 MapView(ctx).apply {
-                    setTileSource(TileSourceFactory.MAPNIK)
+                    try {
+                        setTileSource(
+                            XYTileSource(
+                                "CartoDBDarkMatter", 0, 19, 256, ".png",
+                                arrayOf("https://basemaps.cartocdn.com/dark_all/")
+                            )
+                        )
+                    } catch (_: Exception) {
+                        setTileSource(TileSourceFactory.MAPNIK)
+                    }
                     setMultiTouchControls(true)
                     controller.setZoom(15.0)
                     controller.setCenter(GeoPoint(centerLat, centerLng))
@@ -572,14 +626,15 @@ fun MapScreen(repo: LocationRepository, onMockDisabled: () -> Unit) {
         Icon(
             Icons.Filled.LocationOn,
             contentDescription = null,
-            tint = if (locked) Teal else Color(0xFF94A3B8),
+            tint = if (locked) Emerald else Muted,
             modifier = Modifier.align(Alignment.Center).size(40.dp)
         )
 
         Surface(
             modifier = Modifier.align(Alignment.TopCenter).padding(top = 14.dp),
             shape = RoundedCornerShape(50),
-            color = SurfaceColor,
+            color = GlassCard.copy(alpha = 0.72f),
+            border = glassBorder(),
             shadowElevation = 4.dp
         ) {
             Row(
@@ -589,27 +644,56 @@ fun MapScreen(repo: LocationRepository, onMockDisabled: () -> Unit) {
                 Box(
                     Modifier
                         .size(8.dp)
-                        .background(if (locked) Teal else Color(0xFF94A3B8), CircleShape)
+                        .background(if (locked) Emerald else Muted, CircleShape)
                 )
                 Spacer(Modifier.width(8.dp))
                 Column {
-                    Text(
-                        if (locked) "সক্রিয় — $activeName" else "লাইভ লোকেশন",
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = TextPrimary
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            if (locked) "সক্রিয় — $activeName" else "লাইভ লোকেশন",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = TextPrimary
+                        )
+                        if (locked) {
+                            Spacer(Modifier.width(8.dp))
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = Amber.copy(alpha = 0.15f)
+                            ) {
+                                Text(
+                                    "● LIVE " + String.format(
+                                        java.util.Locale.US,
+                                        "%02d:%02d",
+                                        mockElapsedSec / 60,
+                                        mockElapsedSec % 60
+                                    ),
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Amber,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
                     Text(
                         String.format(java.util.Locale.US, "%.5f, %.5f", centerLat, centerLng),
                         fontSize = 10.5.sp,
                         color = TextSecondary
                     )
                     val acc = gpsAccuracy
-                    if (acc != null && !locked) {
+                    if (locked) {
+                        Text(
+                            "Accuracy ±3 মি.",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Emerald
+                        )
+                    } else if (acc != null) {
                         Text(
                             "GPS accuracy: ±${acc.toInt()} মি." + if (acc > 30f) " (সিগন্যাল দুর্বল)" else "",
                             fontSize = 10.sp,
-                            color = if (acc > 30f) Color(0xFFDC2626) else TealDark
+                            color = if (acc > 30f) Danger else Emerald
                         )
                     }
                 }
@@ -619,12 +703,13 @@ fun MapScreen(repo: LocationRepository, onMockDisabled: () -> Unit) {
         Surface(
             modifier = Modifier.align(Alignment.TopEnd).padding(top = 70.dp, end = 12.dp),
             shape = RoundedCornerShape(16.dp),
-            color = SurfaceColor,
+            color = GlassCard.copy(alpha = 0.72f),
+            border = glassBorder(),
             shadowElevation = 4.dp
         ) {
             Column(modifier = Modifier.width(44.dp)) {
                 IconButton(onClick = { showDialog = true }, modifier = Modifier.size(44.dp)) {
-                    Icon(Icons.Filled.Tag, contentDescription = "কোঅর্ডিনেট বসান", tint = TealDark, modifier = Modifier.size(19.dp))
+                    Icon(Icons.Filled.Tag, contentDescription = "কোঅর্ডিনেট বসান", tint = Emerald, modifier = Modifier.size(19.dp))
                 }
                 HorizontalDivider(color = BorderColor, modifier = Modifier.width(44.dp))
                 IconButton(
@@ -661,61 +746,92 @@ fun MapScreen(repo: LocationRepository, onMockDisabled: () -> Unit) {
                     },
                     modifier = Modifier.size(44.dp)
                 ) {
-                    Icon(Icons.Filled.MyLocation, contentDescription = "বর্তমান লোকেশনে যান", tint = TealDark, modifier = Modifier.size(19.dp))
+                    Icon(Icons.Filled.MyLocation, contentDescription = "বর্তমান লোকেশনে যান", tint = Emerald, modifier = Modifier.size(19.dp))
                 }
             }
         }
 
-        Row(
+        Surface(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 20.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+            shape = SheetShape,
+            color = GlassCard.copy(alpha = 0.72f),
+            border = glassBorder(),
+            shadowElevation = 12.dp
         ) {
-            if (locked) {
-                Surface(
-                    onClick = { showSaveDialog = true },
-                    shape = RoundedCornerShape(14.dp),
-                    color = SurfaceColor,
-                    shadowElevation = 6.dp,
-                    modifier = Modifier.size(46.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(Icons.Filled.Star, contentDescription = "সেভ করুন", tint = Teal, modifier = Modifier.size(19.dp))
+            Column(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                if (locked) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier
+                                .size(8.dp)
+                                .background(Amber, CircleShape)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "মক চলছে — " + String.format(
+                                java.util.Locale.US,
+                                "%02d:%02d",
+                                mockElapsedSec / 60,
+                                mockElapsedSec % 60
+                            ),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Amber
+                        )
                     }
+                    Spacer(Modifier.height(12.dp))
                 }
-                Surface(
-                    onClick = { stopMock(context) },
-                    shape = RoundedCornerShape(50),
-                    color = Color(0xFFDC2626),
-                    shadowElevation = 6.dp,
-                    modifier = Modifier.height(44.dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 18.dp)
-                    ) {
-                        Icon(Icons.Filled.Close, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("বন্ধ করুন", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                    }
-                }
-            } else {
-                Surface(
-                    onClick = { trySetMock(context, centerLat, centerLng, "কাস্টম", onMockDisabled) },
-                    shape = RoundedCornerShape(50),
-                    color = Teal,
-                    shadowElevation = 6.dp,
-                    modifier = Modifier.height(44.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 20.dp)
-                    ) {
-                        Icon(Icons.Filled.MyLocation, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("সেট করুন", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                    if (locked) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .shadow(6.dp, RoundedCornerShape(14.dp))
+                                .background(GlassCard, RoundedCornerShape(14.dp))
+                                .clickable { showSaveDialog = true }
+                        ) {
+                            Icon(Icons.Filled.Star, contentDescription = "সেভ করুন", tint = Amber, modifier = Modifier.size(20.dp))
+                        }
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .height(48.dp)
+                                .shadow(8.dp, RoundedCornerShape(50), ambientColor = Danger, spotColor = Danger)
+                                .background(DangerGradient, RoundedCornerShape(50))
+                                .clickable { stopMock(context) }
+                                .padding(horizontal = 22.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Filled.Close, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("বন্ধ করুন", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                            }
+                        }
+                    } else {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .height(48.dp)
+                                .shadow(8.dp, RoundedCornerShape(50), ambientColor = Emerald, spotColor = Emerald)
+                                .background(PrimaryGradient, RoundedCornerShape(50))
+                                .clickable { trySetMock(context, centerLat, centerLng, "কাস্টম", onMockDisabled) }
+                                .padding(horizontal = 24.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Filled.MyLocation, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("সেট করুন", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                            }
+                        }
                     }
                 }
             }
@@ -753,10 +869,12 @@ fun MapScreen(repo: LocationRepository, onMockDisabled: () -> Unit) {
 fun SaveNameDialog(onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
     var name by remember { mutableStateOf("") }
     AlertDialog(
+        containerColor = SurfaceRaised,
         onDismissRequest = onDismiss,
         title = { Text("লোকেশনের নাম দিন") },
         text = {
             OutlinedTextField(
+                colors = darkTextFieldColors(),
                 value = name,
                 onValueChange = { name = it },
                 placeholder = { Text("যেমন: বাসা, অফিস") },
@@ -768,7 +886,7 @@ fun SaveNameDialog(onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
             TextButton(
                 onClick = { if (name.isNotBlank()) onConfirm(name.trim()) },
                 enabled = name.isNotBlank()
-            ) { Text("সেভ করুন", color = Teal) }
+            ) { Text("সেভ করুন", color = Emerald) }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("বাতিল") }
@@ -790,11 +908,13 @@ fun CoordinateDialog(
     val valid = latNum != null && lngNum != null && latNum in -90.0..90.0 && lngNum in -180.0..180.0
 
     AlertDialog(
+        containerColor = SurfaceRaised,
         onDismissRequest = onDismiss,
         title = { Text("কোঅর্ডিনেট দিয়ে সেট করুন") },
         text = {
             Column {
                 OutlinedTextField(
+                    colors = darkTextFieldColors(),
                     value = latStr,
                     onValueChange = { latStr = it },
                     label = { Text("Latitude") },
@@ -803,6 +923,7 @@ fun CoordinateDialog(
                 )
                 Spacer(Modifier.height(12.dp))
                 OutlinedTextField(
+                    colors = darkTextFieldColors(),
                     value = lngStr,
                     onValueChange = { lngStr = it },
                     label = { Text("Longitude") },
@@ -813,7 +934,7 @@ fun CoordinateDialog(
                     Spacer(Modifier.height(6.dp))
                     Text(
                         "সঠিক লেটিটিউড (-৯০ থেকে ৯০) ও লঙ্গিটিউড (-১৮০ থেকে ১৮০) দিন",
-                        color = Color.Red,
+                        color = Danger,
                         fontSize = 11.sp
                     )
                 }
@@ -823,7 +944,7 @@ fun CoordinateDialog(
             TextButton(
                 onClick = { if (valid) onConfirm(latNum!!, lngNum!!) },
                 enabled = valid
-            ) { Text("ঠিক আছে", color = Teal) }
+            ) { Text("ঠিক আছে", color = Emerald) }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("বাতিল") }
@@ -842,11 +963,13 @@ fun AddLocationDialog(onDismiss: () -> Unit, onConfirm: (String, Double, Double)
         latNum in -90.0..90.0 && lngNum in -180.0..180.0
 
     AlertDialog(
+        containerColor = SurfaceRaised,
         onDismissRequest = onDismiss,
         title = { Text("নতুন লোকেশন যোগ করুন") },
         text = {
             Column {
                 OutlinedTextField(
+                    colors = darkTextFieldColors(),
                     value = name,
                     onValueChange = { name = it },
                     label = { Text("নাম") },
@@ -856,6 +979,7 @@ fun AddLocationDialog(onDismiss: () -> Unit, onConfirm: (String, Double, Double)
                 )
                 Spacer(Modifier.height(10.dp))
                 OutlinedTextField(
+                    colors = darkTextFieldColors(),
                     value = latStr,
                     onValueChange = { latStr = it },
                     label = { Text("Latitude") },
@@ -864,6 +988,7 @@ fun AddLocationDialog(onDismiss: () -> Unit, onConfirm: (String, Double, Double)
                 )
                 Spacer(Modifier.height(10.dp))
                 OutlinedTextField(
+                    colors = darkTextFieldColors(),
                     value = lngStr,
                     onValueChange = { lngStr = it },
                     label = { Text("Longitude") },
@@ -876,7 +1001,7 @@ fun AddLocationDialog(onDismiss: () -> Unit, onConfirm: (String, Double, Double)
             TextButton(
                 onClick = { if (valid) onConfirm(name.trim(), latNum!!, lngNum!!) },
                 enabled = valid
-            ) { Text("যোগ করুন", color = Teal) }
+            ) { Text("যোগ করুন", color = Emerald) }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("বাতিল") }
@@ -894,6 +1019,7 @@ fun CycleLocationPickerDialog(
     var selection by remember { mutableStateOf(initialSelection) }
 
     AlertDialog(
+        containerColor = SurfaceRaised,
         onDismissRequest = onDismiss,
         title = { Text("অটো সাইকেলের ক্রম বাছাই করুন") },
         text = {
@@ -935,7 +1061,7 @@ fun CycleLocationPickerDialog(
                                 Modifier
                                     .size(28.dp)
                                     .background(
-                                        if (isSelected) Teal else Color(0xFFE6FBF7),
+                                        if (isSelected) Emerald else SurfaceRaised,
                                         CircleShape
                                     ),
                                 contentAlignment = Alignment.Center
@@ -943,7 +1069,7 @@ fun CycleLocationPickerDialog(
                                 if (label != null) {
                                     Text(label, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color.White)
                                 } else {
-                                    Icon(Icons.Filled.LocationOn, contentDescription = null, tint = TealDark, modifier = Modifier.size(14.dp))
+                                    Icon(Icons.Filled.LocationOn, contentDescription = null, tint = Emerald, modifier = Modifier.size(14.dp))
                                 }
                             }
                             Spacer(Modifier.width(10.dp))
@@ -960,13 +1086,13 @@ fun CycleLocationPickerDialog(
                 if (selection.isNotEmpty()) {
                     Spacer(Modifier.height(6.dp))
                     TextButton(onClick = { selection = emptyList() }) {
-                        Text("বাছাই মুছে ফেলুন (সব লোকেশন ব্যবহার হবে)", fontSize = 11.5.sp, color = Color(0xFFDC2626))
+                        Text("বাছাই মুছে ফেলুন (সব লোকেশন ব্যবহার হবে)", fontSize = 11.5.sp, color = Danger)
                     }
                 }
             }
         },
         confirmButton = {
-            TextButton(onClick = { onConfirm(selection) }) { Text("সেভ করুন", color = Teal) }
+            TextButton(onClick = { onConfirm(selection) }) { Text("সেভ করুন", color = Emerald) }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("বাতিল") }
@@ -989,19 +1115,34 @@ fun SavedScreen(repo: LocationRepository, saved: List<SavedLocation>, onMockDisa
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
             Column(Modifier.padding(16.dp, 18.dp, 16.dp, 4.dp)) {
-                Text("সেভ করা লোকেশন", fontSize = 21.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("সেভ করা লোকেশন", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                    Spacer(Modifier.width(10.dp))
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = Emerald.copy(alpha = 0.15f)
+                    ) {
+                        Text(
+                            "${saved.size}টি",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Emerald,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
                 Text(
                     "${saved.size}টি লোকেশন সেভ আছে",
                     fontSize = 11.5.sp,
-                    color = Color(0xFF94A3B8),
+                    color = Muted,
                     modifier = Modifier.padding(top = 2.dp)
                 )
             }
 
             Surface(
                 shape = RoundedCornerShape(14.dp),
-                color = SurfaceColor,
-                border = BorderStroke(1.dp, BorderColor),
+                color = GlassCard.copy(alpha = 0.72f),
+                border = glassBorder(),
                 modifier = Modifier
                     .padding(horizontal = 16.dp)
                     .padding(bottom = 12.dp)
@@ -1040,9 +1181,10 @@ fun SavedScreen(repo: LocationRepository, saved: List<SavedLocation>, onMockDisa
                         kotlin.math.abs(loc.lng - activeState.third) < 0.00001
 
                     Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = SurfaceColor,
-                        border = BorderStroke(1.dp, BorderColor),
+                        shape = RoundedCornerShape(20.dp),
+                        color = GlassCard.copy(alpha = 0.72f),
+                        border = if (isActive) BorderStroke(1.dp, Amber.copy(alpha = 0.5f)) else glassBorder(),
+                        shadowElevation = if (isActive) 8.dp else 0.dp,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
@@ -1053,14 +1195,17 @@ fun SavedScreen(repo: LocationRepository, saved: List<SavedLocation>, onMockDisa
                         ) {
                             Box(
                                 Modifier
-                                    .size(38.dp)
-                                    .background(if (isActive) Teal else Color(0xFFE6FBF7), RoundedCornerShape(12.dp)),
+                                    .size(40.dp)
+                                    .background(
+                                        if (isActive) PrimaryGradient else SurfaceRaised,
+                                        RoundedCornerShape(12.dp)
+                                    ),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     Icons.Filled.LocationOn,
                                     contentDescription = null,
-                                    tint = if (isActive) Color.White else TealDark,
+                                    tint = if (isActive) Color.White else Emerald,
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
@@ -1072,13 +1217,13 @@ fun SavedScreen(repo: LocationRepository, saved: List<SavedLocation>, onMockDisa
                                         Spacer(Modifier.width(6.dp))
                                         Surface(
                                             shape = RoundedCornerShape(6.dp),
-                                            color = Color(0xFFE6FBF7)
+                                            color = Amber.copy(alpha = 0.15f)
                                         ) {
                                             Text(
                                                 "সক্রিয়",
                                                 fontSize = 9.5.sp,
                                                 fontWeight = FontWeight.Bold,
-                                                color = TealDark,
+                                                color = Amber,
                                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                             )
                                         }
@@ -1091,7 +1236,7 @@ fun SavedScreen(repo: LocationRepository, saved: List<SavedLocation>, onMockDisa
                                 )
                             }
                             IconButton(onClick = { scope.launch { repo.removeLocation(loc.name) } }) {
-                                Icon(Icons.Filled.Delete, contentDescription = null, tint = Color(0xFFDC2626), modifier = Modifier.size(18.dp))
+                                Icon(Icons.Filled.Delete, contentDescription = null, tint = Danger, modifier = Modifier.size(18.dp))
                             }
                         }
                     }
@@ -1100,19 +1245,17 @@ fun SavedScreen(repo: LocationRepository, saved: List<SavedLocation>, onMockDisa
             }
         }
 
-        Surface(
-            onClick = { showAddDialog = true },
-            shape = RoundedCornerShape(17.dp),
-            color = Teal,
-            shadowElevation = 8.dp,
+        Box(
+            contentAlignment = Alignment.Center,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(20.dp)
-                .size(54.dp)
+                .size(56.dp)
+                .shadow(10.dp, CircleShape, ambientColor = Emerald, spotColor = Emerald)
+                .background(PrimaryGradient, CircleShape)
+                .clickable { showAddDialog = true }
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(Icons.Filled.Add, contentDescription = "নতুন লোকেশন যোগ করুন", tint = Color.White, modifier = Modifier.size(22.dp))
-            }
+            Icon(Icons.Filled.Add, contentDescription = "নতুন লোকেশন যোগ করুন", tint = Color.White, modifier = Modifier.size(24.dp))
         }
     }
 
@@ -1133,7 +1276,8 @@ fun SettingsSectionLabel(text: String) {
         text.uppercase(),
         fontSize = 11.sp,
         fontWeight = FontWeight.Bold,
-        color = Color(0xFF94A3B8),
+        color = Muted,
+        letterSpacing = 1.2.sp,
         modifier = Modifier.padding(start = 4.dp, top = 18.dp, bottom = 8.dp)
     )
 }
@@ -1144,7 +1288,8 @@ fun SettingsIconRow(
     title: String,
     description: String? = null,
     checked: Boolean,
-    onChange: (Boolean) -> Unit
+    onChange: (Boolean) -> Unit,
+    tileColor: Color = Emerald
 ) {
     Row(
         Modifier
@@ -1154,23 +1299,23 @@ fun SettingsIconRow(
     ) {
         Box(
             Modifier
-                .size(34.dp)
-                .background(Color(0xFFE6FBF7), RoundedCornerShape(10.dp)),
+                .size(36.dp)
+                .background(tileColor.copy(alpha = 0.15f), RoundedCornerShape(12.dp)),
             contentAlignment = Alignment.Center
         ) {
-            Icon(icon, contentDescription = null, tint = TealDark, modifier = Modifier.size(17.dp))
+            Icon(icon, contentDescription = null, tint = tileColor, modifier = Modifier.size(18.dp))
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+            Text(title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
             description?.let {
-                Text(it, fontSize = 11.sp, color = Color(0xFF94A3B8), modifier = Modifier.padding(top = 1.dp))
+                Text(it, fontSize = 11.sp, color = Muted, modifier = Modifier.padding(top = 1.dp))
             }
         }
         Switch(
             checked = checked,
             onCheckedChange = onChange,
-            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = Teal)
+            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = Emerald)
         )
     }
 }
@@ -1181,7 +1326,8 @@ fun SettingsActionRow(
     title: String,
     description: String? = null,
     buttonText: String,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    tileColor: Color = Emerald
 ) {
     Row(
         Modifier
@@ -1191,22 +1337,27 @@ fun SettingsActionRow(
     ) {
         Box(
             Modifier
-                .size(34.dp)
-                .background(Color(0xFFE6FBF7), RoundedCornerShape(10.dp)),
+                .size(36.dp)
+                .background(tileColor.copy(alpha = 0.15f), RoundedCornerShape(12.dp)),
             contentAlignment = Alignment.Center
         ) {
-            Icon(icon, contentDescription = null, tint = TealDark, modifier = Modifier.size(17.dp))
+            Icon(icon, contentDescription = null, tint = tileColor, modifier = Modifier.size(18.dp))
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+            Text(title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
             description?.let {
-                Text(it, fontSize = 11.sp, color = Color(0xFF94A3B8), modifier = Modifier.padding(top = 1.dp))
+                Text(it, fontSize = 11.sp, color = Muted, modifier = Modifier.padding(top = 1.dp))
             }
         }
         Spacer(Modifier.width(8.dp))
-        TextButton(onClick = onClick) {
-            Text(buttonText, color = Teal, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        OutlinedButton(
+            onClick = onClick,
+            border = BorderStroke(1.dp, Emerald.copy(alpha = 0.4f)),
+            shape = RoundedCornerShape(50),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+        ) {
+            Text(buttonText, color = Emerald, fontSize = 12.sp, fontWeight = FontWeight.Bold)
         }
     }
 }
@@ -1262,21 +1413,23 @@ fun SettingsScreen(repo: LocationRepository) {
     }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
-        Text("সেটিংস", fontSize = 21.sp, fontWeight = FontWeight.Bold, color = TextPrimary, modifier = Modifier.padding(top = 18.dp))
+        Text("সেটিংস", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = TextPrimary, modifier = Modifier.padding(top = 18.dp))
 
         if (!batteryExempt) {
             SettingsSectionLabel("ব্যাটারি")
             Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = Color(0xFFFEF2F2),
-                border = BorderStroke(1.dp, Color(0xFFFECACA)),
+                shape = RoundedCornerShape(20.dp),
+                color = Amber.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, Amber.copy(alpha = 0.4f)),
+                shadowElevation = 6.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 SettingsActionRow(
                     icon = Icons.Filled.BatteryAlert,
                     title = "ব্যাটারি অপ্টিমাইজেশন বন্ধ করুন",
                     description = "নাহলে সার্ভিস মাঝে মাঝে নিজে বন্ধ/চালু হতে পারে",
-                    buttonText = "ঠিক করুন"
+                    buttonText = "ঠিক করুন",
+                    tileColor = Amber
                 ) {
                     BatteryOptHelper.requestIgnoreBatteryOptimizations(context)
                 }
@@ -1284,25 +1437,26 @@ fun SettingsScreen(repo: LocationRepository) {
         }
 
         SettingsSectionLabel("সাধারণ")
-        Surface(shape = RoundedCornerShape(16.dp), color = SurfaceColor, border = BorderStroke(1.dp, BorderColor), modifier = Modifier.fillMaxWidth()) {
+        Surface(shape = RoundedCornerShape(20.dp), color = GlassCard.copy(alpha = 0.72f), border = glassBorder(), modifier = Modifier.fillMaxWidth()) {
             Column {
-                SettingsIconRow(Icons.Filled.PowerSettingsNew, "ফোন চালু হলে অটো-স্টার্ট", checked = autoStart) {
+                SettingsIconRow(Icons.Filled.PowerSettingsNew, "ফোন চালু হলে অটো-স্টার্ট", checked = autoStart, tileColor = Emerald) {
                     scope.launch { repo.setAutoStart(it) }
                 }
                 HorizontalDivider(color = BorderColor)
-                SettingsIconRow(Icons.Filled.Shuffle, "র‍্যান্ডম জিটার", "±৫ মিটার এলোমেলো ভ্যারিয়েশন", checked = jitter) {
+                SettingsIconRow(Icons.Filled.Shuffle, "র‍্যান্ডম জিটার", "±৫ মিটার এলোমেলো ভ্যারিয়েশন", checked = jitter, tileColor = DeepTeal) {
                     scope.launch { repo.setJitter(it) }
                 }
             }
         }
 
         SettingsSectionLabel("ফ্লোটিং বাটন")
-        Surface(shape = RoundedCornerShape(16.dp), color = SurfaceColor, border = BorderStroke(1.dp, BorderColor), modifier = Modifier.fillMaxWidth()) {
+        Surface(shape = RoundedCornerShape(20.dp), color = GlassCard.copy(alpha = 0.72f), border = glassBorder(), modifier = Modifier.fillMaxWidth()) {
             SettingsIconRow(
                 Icons.Filled.TouchApp,
                 "ফ্লোটিং বাটন চালু করুন",
                 "অন্য অ্যাপের উপরে ভেসে থাকা টগল বাটন",
-                checked = bubbleEnabled
+                checked = bubbleEnabled,
+                tileColor = Amber
             ) { checked ->
                 if (checked) {
                     if (Settings.canDrawOverlays(context)) {
@@ -1321,13 +1475,14 @@ fun SettingsScreen(repo: LocationRepository) {
         }
 
         SettingsSectionLabel("অটো সাইকেল")
-        Surface(shape = RoundedCornerShape(16.dp), color = SurfaceColor, border = BorderStroke(1.dp, BorderColor), modifier = Modifier.fillMaxWidth()) {
+        Surface(shape = RoundedCornerShape(20.dp), color = GlassCard.copy(alpha = 0.72f), border = glassBorder(), modifier = Modifier.fillMaxWidth()) {
             Column {
                 SettingsIconRow(
                     Icons.Filled.Autorenew,
                     "অটো সাইকেল চালু করুন",
                     "সেভ করা লোকেশন পালাক্রমে বদলাবে",
-                    checked = autoCycleState.first
+                    checked = autoCycleState.first,
+                    tileColor = Violet
                 ) { checked ->
                     val minutes = minutesText.toIntOrNull()?.coerceAtLeast(1) ?: 10
                     if (checked) {
@@ -1342,7 +1497,7 @@ fun SettingsScreen(repo: LocationRepository) {
                 if (savedLocations.isEmpty()) {
                     Text(
                         "প্রথমে অন্তত একটা লোকেশন সেভ করুন",
-                        color = Color(0xFFDC2626),
+                        color = Danger,
                         fontSize = 11.sp,
                         modifier = Modifier.padding(start = 14.dp, bottom = 8.dp)
                     )
@@ -1352,8 +1507,9 @@ fun SettingsScreen(repo: LocationRepository) {
                     Modifier.padding(14.dp).fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("কত মিনিট পরপর বদলাবে", color = Color(0xFF94A3B8), fontSize = 12.sp, modifier = Modifier.weight(1f))
+                    Text("কত মিনিট পরপর বদলাবে", color = Muted, fontSize = 12.sp, modifier = Modifier.weight(1f))
                     OutlinedTextField(
+                        colors = darkTextFieldColors(),
                         value = minutesText,
                         onValueChange = { text -> minutesText = text.filter { it.isDigit() } },
                         suffix = { Text("মিনিট", fontSize = 11.sp) },
@@ -1364,6 +1520,7 @@ fun SettingsScreen(repo: LocationRepository) {
                 HorizontalDivider(color = BorderColor)
                 SettingsActionRow(
                     icon = Icons.Filled.Route,
+                    tileColor = DeepTeal,
                     title = "লোকেশন বাছাই করুন (Start → End)",
                     description = if (cycleNames.isEmpty())
                         "এখন সব লোকেশন দিয়ে ঘুরছে"
@@ -1377,10 +1534,11 @@ fun SettingsScreen(repo: LocationRepository) {
         }
 
         SettingsSectionLabel("ব্যাকআপ")
-        Surface(shape = RoundedCornerShape(16.dp), color = SurfaceColor, border = BorderStroke(1.dp, BorderColor), modifier = Modifier.fillMaxWidth()) {
+        Surface(shape = RoundedCornerShape(20.dp), color = GlassCard.copy(alpha = 0.72f), border = glassBorder(), modifier = Modifier.fillMaxWidth()) {
             Column {
                 SettingsActionRow(
                     icon = Icons.Filled.Save,
+                    tileColor = Coral,
                     title = "এখনই ব্যাকআপ করুন",
                     description = "Download/FakeGPS ফোল্ডারে JSON ফাইলে সেভ করবে",
                     buttonText = "ব্যাকআপ"
@@ -1397,6 +1555,7 @@ fun SettingsScreen(repo: LocationRepository) {
                 HorizontalDivider(color = BorderColor)
                 SettingsActionRow(
                     icon = Icons.Filled.Restore,
+                    tileColor = Amber,
                     title = "স্বয়ংক্রিয় রিস্টোর",
                     description = "ফোন নিজে থেকে ব্যাকআপ ফাইল খুঁজে বের করবে",
                     buttonText = "রিস্টোর"
@@ -1417,6 +1576,7 @@ fun SettingsScreen(repo: LocationRepository) {
                 HorizontalDivider(color = BorderColor)
                 SettingsActionRow(
                     icon = Icons.Filled.FolderOpen,
+                    tileColor = Violet,
                     title = "ব্যাকআপ ফাইল থেকে বেছে নিন",
                     description = "স্বয়ংক্রিয় রিস্টোর কাজ না করলে এটা ব্যবহার করো (১০০% কাজ করে)",
                     buttonText = "বেছে নিন"
