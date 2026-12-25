@@ -6,3 +6,7 @@ build/
 android/local.properties
 android/.gradle/
 *.iml
+*.p12
+*.jks
+*.keystore
+key.properties
