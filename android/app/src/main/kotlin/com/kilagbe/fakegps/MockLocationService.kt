@@ -32,6 +32,7 @@ class MockLocationService : Service() {
         const val ACTION_START = "com.kilagbe.fakegps.START"
         const val ACTION_STOP = "com.kilagbe.fakegps.STOP"
         @Volatile var isRunning = false
+        @Volatile var startedAtMs = 0L
         private const val CHANNEL_ID = "mock_location"
         private const val NOTIF_ID = 1001
     }
@@ -94,7 +95,17 @@ class MockLocationService : Service() {
                     return START_NOT_STICKY
                 }
                 setupFused()
+                if (!isRunning) startedAtMs = System.currentTimeMillis()
                 isRunning = true
+                // Authoritative state: app UI syncs from these prefs
+                // (floating-button changes included).
+                getSharedPreferences("fakegps", MODE_PRIVATE).edit()
+                    .putString("name", placeName)
+                    .putFloat("lat", lat.toFloat())
+                    .putFloat("lng", lng.toFloat())
+                    .putBoolean("running", true)
+                    .putLong("startedAtMs", startedAtMs)
+                    .apply()
                 startForegroundCompat(buildNotification(placeName.ifEmpty { "Mock location on" }))
                 handler.removeCallbacks(tick)
                 handler.post(tick)
@@ -187,6 +198,13 @@ class MockLocationService : Service() {
     private fun stopMocking() {
         handler.removeCallbacks(tick)
         isRunning = false
+        startedAtMs = 0L
+        try {
+            getSharedPreferences("fakegps", MODE_PRIVATE).edit()
+                .putBoolean("running", false)
+                .putLong("startedAtMs", 0L)
+                .apply()
+        } catch (_: Throwable) { }
         val lm = getSystemService(Context.LOCATION_SERVICE) as LocationManager
         for (provider in addedProviders) {
             try { lm.setTestProviderEnabled(provider, false) } catch (_: Throwable) { }

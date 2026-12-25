@@ -66,10 +66,14 @@ class MainActivity : FlutterActivity() {
                             putExtra("intervalMs", (call.argument<Int>("intervalMs") ?: 1000).toLong())
                             putExtra("accuracy", (call.argument<Double>("accuracy") ?: 3.0).toFloat())
                         }
+                        getSharedPreferences("fakegps", MODE_PRIVATE).edit()
+                            .putBoolean("running", true).apply()
                         ContextCompat.startForegroundService(this, intent)
                         result.success(true)
                     }
                     "stop" -> {
+                        getSharedPreferences("fakegps", MODE_PRIVATE).edit()
+                            .putBoolean("running", false).apply()
                         val intent = Intent(this, MockLocationService::class.java).apply {
                             action = MockLocationService.ACTION_STOP
                         }
@@ -96,7 +100,9 @@ class MainActivity : FlutterActivity() {
                                 "name" to p.getString("name", null),
                                 "area" to p.getString("area", null),
                                 "lat" to p.getFloat("lat", 0f).toDouble(),
-                                "lng" to p.getFloat("lng", 0f).toDouble()
+                                "lng" to p.getFloat("lng", 0f).toDouble(),
+                                "running" to MockLocationService.isRunning,
+                                "startedAtMs" to MockLocationService.startedAtMs
                             )
                         )
                     }
@@ -110,7 +116,16 @@ class MainActivity : FlutterActivity() {
                         else { pendingPermissionResult = result; ActivityCompat.requestPermissions(this, needed.toTypedArray(), 42) }
                     }
                     "startRealLocation" -> { startRealLocation(); result.success(latestReal?.let { locMap(it) }) }
-                    "getRealLocation" -> result.success(latestReal?.let { locMap(it) } ?: lastKnownReal()?.let { latestReal = it; locMap(it) })
+                    "getRealLocation" -> {
+                        val cur = latestReal
+                        val fresh = if (cur == null ||
+                            System.currentTimeMillis() - cur.time > 30_000L
+                        ) lastKnownReal() else null
+                        if (fresh != null && (cur == null || fresh.time > cur.time)) {
+                            latestReal = fresh
+                        }
+                        result.success(latestReal?.let { locMap(it) })
+                    }
                     "stopRealLocation" -> { stopRealLocation(); result.success(true) }
                     "canOverlay" -> result.success(Settings.canDrawOverlays(this))
                     "mockAppSelected" -> result.success(isMockAppSelected())
@@ -297,7 +312,13 @@ class MainActivity : FlutterActivity() {
             listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER)
                 .mapNotNull { try { lm.getLastKnownLocation(it) } catch (_: Throwable) { null } }
                 .filter { !isMockLoc(it) }
-                .maxByOrNull { it.time }
+                .let { all ->
+                    val fresh = all.filter {
+                        System.currentTimeMillis() - it.time < 5 * 60_000L
+                    }
+                    (fresh.ifEmpty { all })
+                        .minByOrNull { if (it.hasAccuracy()) it.accuracy else 9999f }
+                }
         } catch (_: Throwable) { null }
     }
     private fun startRealLocation() {
@@ -307,7 +328,15 @@ class MainActivity : FlutterActivity() {
             val lm = getSystemService(Context.LOCATION_SERVICE) as LocationManager
             val listener = object : LocationListener {
                 override fun onLocationChanged(l: Location) {
-                    if (!isMockLoc(l)) latestReal = l
+                    if (isMockLoc(l)) return
+                    val cur = latestReal
+                    val better = cur == null ||
+                        l.time - cur.time > 20_000L ||
+                        !l.hasAccuracy() ||
+                        !cur.hasAccuracy() ||
+                        l.accuracy <= cur.accuracy * 1.5f ||
+                        l.accuracy <= 30f
+                    if (better) latestReal = l
                 }
                 @Deprecated("deprecated") override fun onStatusChanged(p: String?, st: Int, e: Bundle?) {}
                 override fun onProviderEnabled(p: String) {}

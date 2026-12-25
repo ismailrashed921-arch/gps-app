@@ -63,7 +63,7 @@ class FloatingBubbleService : Service() {
 
         val bubble = TextView(this).apply {
             text = "◎"
-            textSize = 16f
+            textSize = 20f
             gravity = Gravity.CENTER
             setTextColor(0xFFFFFFFF.toInt())
             background = GradientDrawable().apply {
@@ -72,13 +72,13 @@ class FloatingBubbleService : Service() {
             }
             elevation = 8 * density
         }
-        val bubbleSize = (36 * density).toInt()
+        val bubbleSize = (46 * density).toInt()
         bubble.layoutParams = LinearLayout.LayoutParams(bubbleSize, bubbleSize)
 
         // Saved-location list only: tap a place to change to it,
         // Off stops mock. No Next/Open/Hide buttons.
-        // Compact 196dp wide: tiny panel, names still one line.
-        val menuWidth = (196 * density).toInt()
+        // Compact 220dp wide panel, names still one line.
+        val menuWidth = (220 * density).toInt()
         header = TextView(this).apply {
             text = "● GPS OFF    Saved"
             textSize = 12f
@@ -114,7 +114,7 @@ class FloatingBubbleService : Service() {
             }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                (42 * density).toInt()
+                (46 * density).toInt()
             ).apply { topMargin = (8 * density).toInt() }
             setOnClickListener { turnOff() }
         }
@@ -287,7 +287,7 @@ class FloatingBubbleService : Service() {
                     }
                     layoutParams = LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.MATCH_PARENT,
-                        (42 * density).toInt()
+                        (46 * density).toInt()
                     ).apply {
                         if (count > 0) topMargin = (6 * density).toInt()
                     }
@@ -307,7 +307,7 @@ class FloatingBubbleService : Service() {
             })
         }
         // Cap list height (~6 rows) and scroll the rest.
-        val maxH = (6 * 48 * density).toInt()
+        val maxH = (6 * 52 * density).toInt()
         (box.parent as? ScrollView)?.layoutParams =
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -335,6 +335,7 @@ class FloatingBubbleService : Service() {
             .putString("area", area)
             .putFloat("lat", lat.toFloat())
             .putFloat("lng", lng.toFloat())
+            .putBoolean("running", true)
             .apply()
         startMock()
         Toast.makeText(this, name, Toast.LENGTH_SHORT).show()
@@ -342,6 +343,7 @@ class FloatingBubbleService : Service() {
     }
 
     private fun turnOff() {
+        prefs().edit().putBoolean("running", false).apply()
         startService(
             Intent(this, MockLocationService::class.java)
                 .setAction(MockLocationService.ACTION_STOP)
