@@ -1,12 +1,25 @@
 workflows:
-  android-debug:
-    name: Fake GPS - Debug APK
+  fake-gps-flutter:
+    name: Fake GPS Flutter APK
     max_build_duration: 30
     environment:
+      flutter: 3.38.5
       java: 17
     scripts:
-      - name: Build debug APK
+      - name: Generate Gradle wrapper
         script: |
-          gradle assembleDebug
+          cd android
+          gradle wrapper --gradle-version 8.14
+          cd ..
+      - name: Get Flutter packages
+        script: flutter pub get
+      - name: Analyze
+        script: flutter analyze --no-fatal-infos
+      - name: Build arm64 APK
+        script: |
+          export JAVA_HOME="$(/usr/libexec/java_home -v 17)"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          flutter config --jdk-dir="$JAVA_HOME"
+          flutter build apk --release --target-platform android-arm64
     artifacts:
-      - app/build/outputs/apk/debug/*.apk
+      - build/app/outputs/flutter-apk/app-release.apk

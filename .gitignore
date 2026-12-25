@@ -1,11 +1,8 @@
-.trashed-*
-.gradle/
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
 build/
-local.properties
-.idea/
+android/local.properties
+android/.gradle/
 *.iml
-.DS_Store
-captures/
-# Never commit keystores — release signing comes from CI/local properties.
-*.keystore
-*.jks
