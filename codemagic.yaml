@@ -5,6 +5,8 @@ workflows:
     environment:
       flutter: 3.38.5
       java: 17
+      android_signing:
+        - fake_gps_keystore
     scripts:
       - name: Generate Gradle wrapper
         script: |
@@ -17,6 +19,12 @@ workflows:
         script: flutter analyze --no-fatal-infos
       - name: Build arm64 APK
         script: |
+          export KEYSTORE_PATH="$CM_KEYSTORE_PATH"
+          export KEYSTORE_PASSWORD="$CM_KEYSTORE_PASSWORD"
+          export KEY_ALIAS="$CM_KEY_ALIAS"
+          export KEY_PASSWORD="$CM_KEY_PASSWORD"
+          test -n "$KEYSTORE_PATH"
+          test -f "$KEYSTORE_PATH"
           export JAVA_HOME="$(/usr/libexec/java_home -v 17)"
           export PATH="$JAVA_HOME/bin:$PATH"
           flutter config --jdk-dir="$JAVA_HOME"
