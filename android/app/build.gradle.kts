@@ -27,14 +27,23 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        create("release") {
+            // Permanent release keystore from CI secrets (never committed).
+            // Same signature every build: updates install over the old
+            // app, no uninstall needed.
+            storeFile = file(System.getenv("KEYSTORE_PATH") ?: "missing-release-keystore.p12")
+            storePassword = System.getenv("KEYSTORE_PASSWORD")?.trim()
+            keyAlias = System.getenv("KEY_ALIAS")?.trim() ?: "fakegps"
+            keyPassword = (System.getenv("KEY_PASSWORD") ?: System.getenv("KEYSTORE_PASSWORD"))?.trim()
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
             isShrinkResources = false
-            // Personal-use build: debug signing so Codemagic can build
-            // without a keystore. Updates over a differently-signed
-            // install need uninstall first (export backup before).
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("release")
         }
     }
 }
