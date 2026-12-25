@@ -517,9 +517,101 @@ class _HomePageState extends State<HomePage> {
             icon: const Icon(Icons.add),
             label: const Text('Add place'),
           ),
+          const SizedBox(height: 10),
+          OutlinedButton.icon(
+            style: OutlinedButton.styleFrom(
+              foregroundColor: teal,
+              side: const BorderSide(color: teal),
+              padding: const EdgeInsets.symmetric(vertical: 14),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14)),
+            ),
+            onPressed: _addByCoordinates,
+            icon: const Icon(Icons.pin_drop_outlined),
+            label: const Text('Add by coordinates'),
+          ),
         ],
       ),
     );
+  }
+
+  Future<void> _addByCoordinates() async {
+    final nameC = TextEditingController();
+    final latC = TextEditingController();
+    final lngC = TextEditingController();
+    String? error;
+    final place = await showDialog<Place>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => AlertDialog(
+          title: const Text('Add by coordinates'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: nameC,
+                decoration: const InputDecoration(hintText: 'Name, e.g. Home'),
+              ),
+              TextField(
+                controller: latC,
+                keyboardType:
+                    const TextInputType.numberWithOptions(decimal: true, signed: true),
+                decoration: const InputDecoration(
+                    hintText: 'Latitude, e.g. 23.7662'),
+              ),
+              TextField(
+                controller: lngC,
+                keyboardType:
+                    const TextInputType.numberWithOptions(decimal: true, signed: true),
+                decoration: const InputDecoration(
+                    hintText: 'Longitude, e.g. 90.3589'),
+              ),
+              if (error != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 10),
+                  child: Text(error!,
+                      style: const TextStyle(color: Color(0xFFF43F5E))),
+                ),
+            ],
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Cancel')),
+            FilledButton(
+              onPressed: () {
+                final lat = double.tryParse(latC.text.trim());
+                final lng = double.tryParse(lngC.text.trim());
+                if (lat == null || lng == null) {
+                  setLocal(() => error = 'Number ঠিক করে দাও');
+                  return;
+                }
+                if (lat < -90 || lat > 90) {
+                  setLocal(() => error = 'Latitude -90 থেকে 90-এর মধ্যে');
+                  return;
+                }
+                if (lng < -180 || lng > 180) {
+                  setLocal(() => error = 'Longitude -180 থেকে 180-এর মধ্যে');
+                  return;
+                }
+                final name = nameC.text.trim().isEmpty
+                    ? 'Coordinate place'
+                    : nameC.text.trim();
+                Navigator.pop(
+                    ctx,
+                    Place(name,
+                        '${lat.toStringAsFixed(6)}, ${lng.toStringAsFixed(6)}',
+                        lat, lng));
+              },
+              child: const Text('Save'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (place == null) return;
+    setState(() => saved = [place, ...saved]);
+    _pick(place, goMap: true);
   }
 
   Future<void> _addCurrent() async {
