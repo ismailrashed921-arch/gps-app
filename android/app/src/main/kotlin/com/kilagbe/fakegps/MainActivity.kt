@@ -46,6 +46,29 @@ class MainActivity : FlutterActivity() {
                         result.success(true)
                     }
                     "isRunning" -> result.success(MockLocationService.isRunning)
+                    "syncNative" -> {
+                        getSharedPreferences("fakegps", MODE_PRIVATE).edit()
+                            .putString("savedJson", call.argument<String>("savedJson"))
+                            .putString("name", call.argument<String>("name"))
+                            .putString("area", call.argument<String>("area"))
+                            .putFloat("lat", (call.argument<Double>("lat") ?: 0.0).toFloat())
+                            .putFloat("lng", (call.argument<Double>("lng") ?: 0.0).toFloat())
+                            .putLong("intervalMs", (call.argument<Int>("intervalMs") ?: 1000).toLong())
+                            .putFloat("accuracy", (call.argument<Double>("accuracy") ?: 3.0).toFloat())
+                            .apply()
+                        result.success(true)
+                    }
+                    "getNativeSelected" -> {
+                        val p = getSharedPreferences("fakegps", MODE_PRIVATE)
+                        result.success(
+                            mapOf(
+                                "name" to p.getString("name", null),
+                                "area" to p.getString("area", null),
+                                "lat" to p.getFloat("lat", 0f).toDouble(),
+                                "lng" to p.getFloat("lng", 0f).toDouble()
+                            )
+                        )
+                    }
                     "openDevOptions" -> {
                         try {
                             startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))

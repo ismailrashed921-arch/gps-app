@@ -66,7 +66,7 @@ class HomePage extends StatefulWidget {
   State<HomePage> createState() => _HomePageState();
 }
 
-class _HomePageState extends State<HomePage> {
+class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   final mapController = MapController();
   int tab = 0;
   Place selected = presetPlaces.first;
@@ -87,13 +87,42 @@ class _HomePageState extends State<HomePage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _load();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     timer?.cancel();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _syncFromNative();
+  }
+
+  /// Floating button may have changed place / on-off outside the app.
+  Future<void> _syncFromNative() async {
+    try {
+      final r = await channel.invokeMethod<Map>('getNativeSelected');
+      final isRun = await channel.invokeMethod<bool>('isRunning') ?? false;
+      if (!mounted) return;
+      setState(() => running = isRun);
+      final name = r?['name'] as String?;
+      final lat = (r?['lat'] as num?)?.toDouble();
+      final lng = (r?['lng'] as num?)?.toDouble();
+      if (name != null && lat != null && lng != null && lat != 0) {
+        if (name != selected.name ||
+            (lat - selected.lat).abs() > 0.00001 ||
+            (lng - selected.lng).abs() > 0.00001) {
+          setState(() =>
+              selected = Place(name, r?['area'] as String? ?? '', lat, lng));
+          mapController.move(selected.point, 15);
+        }
+      }
+    } catch (_) {}
   }
 
   Future<void> _load() async {
@@ -122,6 +151,7 @@ class _HomePageState extends State<HomePage> {
       running = await channel.invokeMethod<bool>('isRunning') ?? false;
     } catch (_) {}
     if (mounted) setState(() {});
+    _save();
     if (keepAwake) _call('keepAwake', {'on': true});
     if (startOnLaunch && !running) _start();
   }
@@ -143,6 +173,16 @@ class _HomePageState extends State<HomePage> {
     if (autoBackup) {
       await p.setString('backupJson', _backupJson());
     }
+    // Keep floating-button control data in sync (native side).
+    _call('syncNative', {
+      'savedJson': jsonEncode(saved.map((e) => e.toJson()).toList()),
+      'name': selected.name,
+      'area': selected.area,
+      'lat': selected.lat,
+      'lng': selected.lng,
+      'intervalMs': intervalSec * 1000,
+      'accuracy': accuracy,
+    });
   }
 
   String _backupJson() => jsonEncode({

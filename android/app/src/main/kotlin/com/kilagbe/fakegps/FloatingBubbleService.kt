@@ -1,23 +1,40 @@
 package com.kilagbe.fakegps
 
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
 import android.os.IBinder
 import android.provider.Settings
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.widget.Button
+import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
+import androidx.core.content.ContextCompat
+import org.json.JSONArray
 import kotlin.math.abs
 
-/** Draggable floating button over other apps. Tap opens Fake GPS. */
+/**
+ * Floating button over other apps.
+ * Tap: opens control menu — Start/Stop mock, next saved place,
+ * open app, hide. Drag to move.
+ * Place data is synced from Flutter into "fakegps" preferences.
+ */
 class FloatingBubbleService : Service() {
     private var windowManager: WindowManager? = null
-    private var bubble: View? = null
+    private var root: View? = null
+    private var menu: LinearLayout? = null
+    private var toggleBtn: Button? = null
+    private var placeLabel: TextView? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun prefs() = getSharedPreferences("fakegps", Context.MODE_PRIVATE)
 
     override fun onCreate() {
         super.onCreate()
@@ -27,20 +44,69 @@ class FloatingBubbleService : Service() {
         }
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         val density = resources.displayMetrics.density
-        val size = (56 * density).toInt()
-        val view = TextView(this).apply {
+
+        val bubble = TextView(this).apply {
             text = "◎"
             textSize = 26f
             gravity = Gravity.CENTER
             setTextColor(0xFFFFFFFF.toInt())
-            background = android.graphics.drawable.GradientDrawable().apply {
-                shape = android.graphics.drawable.GradientDrawable.OVAL
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
                 setColor(0xFF0D9488.toInt())
             }
             elevation = 8 * density
         }
+        val bubbleSize = (56 * density).toInt()
+        bubble.layoutParams = LinearLayout.LayoutParams(bubbleSize, bubbleSize)
+
+        toggleBtn = Button(this).apply {
+            text = if (MockLocationService.isRunning) "■ Stop" else "▶ Start"
+            setOnClickListener { toggleMock() }
+        }
+        placeLabel = TextView(this).apply {
+            text = prefs().getString("name", "Mohammadpur")
+            setTextColor(0xFF102A2A.toInt())
+            textSize = 13f
+            gravity = Gravity.CENTER
+        }
+        val nextBtn = Button(this).apply {
+            text = "Next place ›"
+            setOnClickListener { nextPlace() }
+        }
+        val openBtn = Button(this).apply {
+            text = "Open app"
+            setOnClickListener { openApp() }
+        }
+        val hideBtn = Button(this).apply {
+            text = "Hide"
+            setOnClickListener { stopSelf() }
+        }
+        menu = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(16, 12, 16, 12)
+            background = GradientDrawable().apply {
+                cornerRadius = 20 * density
+                setColor(0xFFFFFFFF.toInt())
+            }
+            elevation = 10 * density
+            addView(placeLabel)
+            addView(toggleBtn)
+            addView(nextBtn)
+            addView(openBtn)
+            addView(hideBtn)
+        }
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.END
+            addView(menu)
+            addView(bubble)
+        }
+
         val params = WindowManager.LayoutParams(
-            size, size,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
@@ -49,11 +115,12 @@ class FloatingBubbleService : Service() {
             x = (16 * density).toInt()
             y = (220 * density).toInt()
         }
+
         var downX = 0f
         var downY = 0f
         var startX = 0
         var startY = 0
-        view.setOnTouchListener { _, event ->
+        bubble.setOnTouchListener { _, event ->
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
                     downX = event.rawX; downY = event.rawY
@@ -63,28 +130,97 @@ class FloatingBubbleService : Service() {
                 MotionEvent.ACTION_MOVE -> {
                     params.x = startX + (event.rawX - downX).toInt()
                     params.y = startY + (event.rawY - downY).toInt()
-                    windowManager?.updateViewLayout(view, params)
+                    windowManager?.updateViewLayout(container, params)
                     true
                 }
                 MotionEvent.ACTION_UP -> {
                     if (abs(event.rawX - downX) < 12 && abs(event.rawY - downY) < 12) {
-                        val i = Intent(this, MainActivity::class.java).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                        }
-                        startActivity(i)
+                        refreshMenu()
+                        menu?.visibility =
+                            if (menu?.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+                        windowManager?.updateViewLayout(container, params)
                     }
                     true
                 }
                 else -> false
             }
         }
-        bubble = view
-        windowManager?.addView(view, params)
+
+        root = container
+        windowManager?.addView(container, params)
+    }
+
+    private fun refreshMenu() {
+        toggleBtn?.text = if (MockLocationService.isRunning) "■ Stop" else "▶ Start"
+        placeLabel?.text = prefs().getString("name", "Mohammadpur")
+    }
+
+    private fun startMock() {
+        val p = prefs()
+        val intent = Intent(this, MockLocationService::class.java).apply {
+            action = MockLocationService.ACTION_START
+            putExtra("lat", p.getFloat("lat", 23.7662f).toDouble())
+            putExtra("lng", p.getFloat("lng", 90.3589f).toDouble())
+            putExtra("name", p.getString("name", "Mohammadpur") ?: "")
+            putExtra("intervalMs", p.getLong("intervalMs", 1000L))
+            putExtra("accuracy", p.getFloat("accuracy", 3f))
+        }
+        ContextCompat.startForegroundService(this, intent)
+    }
+
+    private fun toggleMock() {
+        if (MockLocationService.isRunning) {
+            startService(
+                Intent(this, MockLocationService::class.java)
+                    .setAction(MockLocationService.ACTION_STOP)
+            )
+            Toast.makeText(this, "Mock off", Toast.LENGTH_SHORT).show()
+        } else {
+            startMock()
+            Toast.makeText(
+                this, "Mock on: ${prefs().getString("name", "")}", Toast.LENGTH_SHORT
+            ).show()
+        }
+        toggleBtn?.postDelayed({ refreshMenu() }, 400)
+    }
+
+    private fun nextPlace() {
+        val p = prefs()
+        val raw = p.getString("savedJson", null) ?: return
+        try {
+            val arr = JSONArray(raw)
+            if (arr.length() == 0) return
+            val current = p.getString("name", "")
+            var index = 0
+            for (i in 0 until arr.length()) {
+                if (arr.getJSONObject(i).optString("name") == current) {
+                    index = (i + 1) % arr.length()
+                    break
+                }
+            }
+            val place = arr.getJSONObject(index)
+            p.edit()
+                .putString("name", place.optString("name"))
+                .putString("area", place.optString("area"))
+                .putFloat("lat", place.optDouble("lat").toFloat())
+                .putFloat("lng", place.optDouble("lng").toFloat())
+                .apply()
+            refreshMenu()
+            Toast.makeText(this, place.optString("name"), Toast.LENGTH_SHORT).show()
+            if (MockLocationService.isRunning) startMock()
+        } catch (_: Throwable) { }
+    }
+
+    private fun openApp() {
+        val i = Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }
+        startActivity(i)
     }
 
     override fun onDestroy() {
-        bubble?.let { try { windowManager?.removeView(it) } catch (_: Throwable) { } }
-        bubble = null
+        root?.let { try { windowManager?.removeView(it) } catch (_: Throwable) { } }
+        root = null
         super.onDestroy()
     }
 }
