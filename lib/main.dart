@@ -441,9 +441,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (running) _start();
   }
 
-  /// Tap (or long-press) on the map: pin moves to that exact spot.
-  /// Camera stays where it is — no jump, no zoom change.
-  void _tapPin(LatLng point) {
+  /// Long-press (press and hold) on the map ONLY: pin moves to
+  /// that exact spot. Plain tap does nothing. Camera stays
+  /// where it is — no jump, no zoom change.
+  void _longPressPin(LatLng point) {
     _pick(
       Place('Selected place', '', point.latitude, point.longitude),
       moveCamera: false,
@@ -502,16 +503,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             initialZoom: 15,
             minZoom: 10,
             maxZoom: 18,
-            // Map locked: no drag/pan movement at all.
-            // Zoom only (pinch or the + / - buttons).
-            // Tap still drops the pin; selecting a saved
-            // place or my-location recentres the map.
+            // Map fully stable/locked: no drag, no pan, no
+            // pinch slide left/right. Zoom only with the
+            // + / - buttons. A plain tap does NOTHING;
+            // only a long-press (press and hold) drops
+            // the pin. Selecting a saved place or
+            // my-location recentres the map.
             interactionOptions: const InteractionOptions(
-              flags: InteractiveFlag.pinchZoom |
-                  InteractiveFlag.scrollWheelZoom,
+              flags: InteractiveFlag.none,
             ),
-            onTap: (_, point) => _tapPin(point),
-            onLongPress: (_, point) => _tapPin(point),
+            onLongPress: (_, point) => _longPressPin(point),
           ),
           children: [
             TileLayer(
@@ -618,7 +619,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             alignment: Alignment.topLeft,
             child: Padding(
               padding: const EdgeInsets.all(14),
-              child: Container(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+              Container(
                 padding:
                     const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
                 decoration: BoxDecoration(
@@ -643,6 +648,32 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                             fontWeight: FontWeight.w600)),
                   ],
                 ),
+              ),
+              const SizedBox(height: 8),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: .92),
+                  borderRadius: BorderRadius.circular(14),
+                  boxShadow: const [
+                    BoxShadow(color: Colors.black26, blurRadius: 6)
+                  ],
+                ),
+                child: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.touch_app_outlined, color: muted, size: 14),
+                    SizedBox(width: 5),
+                    Text('Hold map to drop pin',
+                        style: TextStyle(
+                            color: muted,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600)),
+                  ],
+                ),
+              ),
+                ],
               ),
             ),
           ),
