@@ -1,11 +1,20 @@
 package com.kilagbe.fakegps
 
 import android.Manifest
+import android.app.Activity
+import android.app.AppOpsManager
+import android.content.Context
+import android.os.Process
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.provider.OpenableColumns
 import android.provider.Settings
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
+import android.os.Bundle
 import android.view.WindowManager
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -16,6 +25,20 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
     private val channelName = "com.kilagbe.fakegps/mock"
 
+    // Pending backup file-picker results (Storage Access Framework).
+    private var pendingExportResult: MethodChannel.Result? = null
+    private var pendingExportContent: String? = null
+    private var pendingImportResult: MethodChannel.Result? = null
+    private var pendingPermissionResult: MethodChannel.Result? = null
+    @Volatile private var latestReal: Location? = null
+    private var realListener: LocationListener? = null
+
+    companion object {
+        private const val REQ_EXPORT_BACKUP = 1001
+        private const val REQ_IMPORT_BACKUP = 1002
+        private const val MAX_BACKUP_BYTES = 5_000_000
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
@@ -25,6 +48,14 @@ class MainActivity : FlutterActivity() {
                         if (!hasLocationPermission()) {
                             requestPermissions()
                             result.error("PERMISSION", "Location permission needed", null)
+                            return@setMethodCallHandler
+                        }
+                        if (!isMockAppSelected()) {
+                            result.error(
+                                "MOCK_NOT_SELECTED",
+                                "Developer options > Select mock location app > Fake GPS",
+                                null
+                            )
                             return@setMethodCallHandler
                         }
                         val intent = Intent(this, MockLocationService::class.java).apply {
@@ -69,6 +100,20 @@ class MainActivity : FlutterActivity() {
                             )
                         )
                     }
+                    "hasLocationPermission" -> result.success(hasLocationPermission())
+                    "requestLaunchPermissions" -> {
+                        val needed = mutableListOf<String>()
+                        if (!hasLocationPermission()) needed.add(Manifest.permission.ACCESS_FINE_LOCATION)
+                        if (!hasLocationPermission()) needed.add(Manifest.permission.ACCESS_COARSE_LOCATION)
+                        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) needed.add(Manifest.permission.POST_NOTIFICATIONS)
+                        if (needed.isEmpty()) result.success(true)
+                        else { pendingPermissionResult = result; ActivityCompat.requestPermissions(this, needed.toTypedArray(), 42) }
+                    }
+                    "startRealLocation" -> { startRealLocation(); result.success(latestReal?.let { locMap(it) }) }
+                    "getRealLocation" -> result.success(latestReal?.let { locMap(it) } ?: lastKnownReal()?.let { latestReal = it; locMap(it) })
+                    "stopRealLocation" -> { stopRealLocation(); result.success(true) }
+                    "canOverlay" -> result.success(Settings.canDrawOverlays(this))
+                    "mockAppSelected" -> result.success(isMockAppSelected())
                     "openDevOptions" -> {
                         try {
                             startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
@@ -79,21 +124,81 @@ class MainActivity : FlutterActivity() {
                     }
                     "overlay" -> {
                         val on = call.argument<Boolean>("on") ?: false
+                        val request = call.argument<Boolean>("request") ?: true
                         if (on) {
                             if (!Settings.canDrawOverlays(this)) {
-                                val i = Intent(
-                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                    Uri.parse("package:$packageName")
-                                )
-                                startActivity(i)
+                                if (request) {
+                                    val i = Intent(
+                                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                        Uri.parse("package:$packageName")
+                                    )
+                                    startActivity(i)
+                                }
                                 result.success(false)
                             } else {
-                                startService(Intent(this, FloatingBubbleService::class.java))
+                                ContextCompat.startForegroundService(
+                                    this, Intent(this, FloatingBubbleService::class.java)
+                                )
                                 result.success(true)
                             }
                         } else {
                             stopService(Intent(this, FloatingBubbleService::class.java))
                             result.success(true)
+                        }
+                    }
+                    "exportBackupFile" -> {
+                        // Save backup as a real file on the phone: the
+                        // system picker lets the user choose the folder
+                        // and file name. No copy-paste, no storage
+                        // permission (Storage Access Framework).
+                        if (pendingExportResult != null) {
+                            result.error("BUSY", "Backup save already open", null)
+                            return@setMethodCallHandler
+                        }
+                        pendingExportResult = result
+                        pendingExportContent = call.argument<String>("content") ?: ""
+                        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = "application/json"
+                            putExtra(
+                                Intent.EXTRA_TITLE,
+                                call.argument<String>("fileName")
+                                    ?: "fake-gps-backup.json"
+                            )
+                        }
+                        try {
+                            startActivityForResult(intent, REQ_EXPORT_BACKUP)
+                        } catch (e: Exception) {
+                            pendingExportResult = null
+                            pendingExportContent = null
+                            result.error("NO_PICKER", "No file picker found", null)
+                        }
+                    }
+                    "importBackupFile" -> {
+                        // Restore from a backup file the user selects
+                        // on the phone (Storage Access Framework).
+                        if (pendingImportResult != null) {
+                            result.error("BUSY", "Backup import already open", null)
+                            return@setMethodCallHandler
+                        }
+                        pendingImportResult = result
+                        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = "*/*"
+                            putExtra(
+                                Intent.EXTRA_MIME_TYPES,
+                                arrayOf(
+                                    "application/json",
+                                    "text/plain",
+                                    "application/octet-stream"
+                                )
+                            )
+                        }
+                        try {
+                            startActivityForResult(intent, REQ_IMPORT_BACKUP)
+                        } catch (e: Exception) {
+                            pendingImportResult = null
+                            result.error("NO_PICKER", "No file picker found", null)
                         }
                     }
                     "keepAwake" -> {
@@ -107,6 +212,141 @@ class MainActivity : FlutterActivity() {
             }
     }
 
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        val uri = data?.data
+        when (requestCode) {
+            REQ_EXPORT_BACKUP -> {
+                val result = pendingExportResult
+                val content = pendingExportContent ?: ""
+                pendingExportResult = null
+                pendingExportContent = null
+                if (result == null) return
+                if (resultCode != Activity.RESULT_OK || uri == null) {
+                    result.success(null) // user cancelled the picker
+                    return
+                }
+                try {
+                    val out = contentResolver.openOutputStream(uri, "wt")
+                        ?: throw IllegalStateException("Cannot open file")
+                    out.use { it.write(content.toByteArray(Charsets.UTF_8)) }
+                    result.success(displayName(uri) ?: "fake-gps-backup.json")
+                } catch (e: Exception) {
+                    result.error("WRITE_FAILED", "Backup file save failed", null)
+                }
+            }
+            REQ_IMPORT_BACKUP -> {
+                val result = pendingImportResult
+                pendingImportResult = null
+                if (result == null) return
+                if (resultCode != Activity.RESULT_OK || uri == null) {
+                    result.success(null) // user cancelled the picker
+                    return
+                }
+                try {
+                    val input = contentResolver.openInputStream(uri)
+                        ?: throw IllegalStateException("Cannot open file")
+                    // Read with a hard cap so a huge wrong file
+                    // cannot exhaust memory.
+                    val bytes = input.use { stream ->
+                        val buffer = ByteArray(8192)
+                        val out = java.io.ByteArrayOutputStream()
+                        while (true) {
+                            val n = stream.read(buffer)
+                            if (n < 0) break
+                            out.write(buffer, 0, n)
+                            if (out.size() > MAX_BACKUP_BYTES) break
+                        }
+                        out.toByteArray()
+                    }
+                    if (bytes.size > MAX_BACKUP_BYTES) {
+                        result.error("TOO_BIG", "Backup file too big", null)
+                        return
+                    }
+                    result.success(String(bytes, Charsets.UTF_8))
+                } catch (e: Exception) {
+                    result.error("READ_FAILED", "Backup file read failed", null)
+                }
+            }
+        }
+    }
+
+    private fun displayName(uri: Uri): String? {
+        return try {
+            contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0 && cursor.moveToFirst()) cursor.getString(idx) else null
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun isMockLoc(l: Location): Boolean = if (Build.VERSION.SDK_INT >= 31) l.isMock else l.isFromMockProvider
+    private fun locMap(l: Location): Map<String, Any?> = mapOf(
+        "lat" to l.latitude, "lng" to l.longitude,
+        "accuracy" to if (l.hasAccuracy()) l.accuracy.toDouble() else null,
+        "time" to l.time, "provider" to l.provider,
+        "isMock" to isMockLoc(l)
+    )
+    private fun lastKnownReal(): Location? {
+        if (!hasLocationPermission()) return null
+        return try {
+            val lm = getSystemService(Context.LOCATION_SERVICE) as LocationManager
+            listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER)
+                .mapNotNull { try { lm.getLastKnownLocation(it) } catch (_: Throwable) { null } }
+                .filter { !isMockLoc(it) }
+                .maxByOrNull { it.time }
+        } catch (_: Throwable) { null }
+    }
+    private fun startRealLocation() {
+        if (!hasLocationPermission() || realListener != null) { if (latestReal == null) latestReal = lastKnownReal(); return }
+        latestReal = lastKnownReal() ?: latestReal
+        try {
+            val lm = getSystemService(Context.LOCATION_SERVICE) as LocationManager
+            val listener = object : LocationListener {
+                override fun onLocationChanged(l: Location) {
+                    if (!isMockLoc(l)) latestReal = l
+                }
+                @Deprecated("deprecated") override fun onStatusChanged(p: String?, st: Int, e: Bundle?) {}
+                override fun onProviderEnabled(p: String) {}
+                override fun onProviderDisabled(p: String) {}
+            }
+            realListener = listener
+            for (prov in listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)) {
+                try { if (lm.isProviderEnabled(prov)) lm.requestLocationUpdates(prov, 1000L, 0f, listener, mainLooper) } catch (_: Throwable) {}
+            }
+        } catch (_: Throwable) {}
+    }
+    private fun stopRealLocation() {
+        try { realListener?.let { (getSystemService(Context.LOCATION_SERVICE) as LocationManager).removeUpdates(it) } } catch (_: Throwable) {}
+        realListener = null
+    }
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 42) { pendingPermissionResult?.success(hasLocationPermission()); pendingPermissionResult = null; if (hasLocationPermission()) startRealLocation() }
+    }
+    override fun onDestroy() { stopRealLocation(); super.onDestroy() }
+    private fun isMockAppSelected(): Boolean {
+        return try {
+            val ops = getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+            val mode = if (Build.VERSION.SDK_INT >= 29) {
+                ops.unsafeCheckOpNoThrow(
+                    AppOpsManager.OPSTR_MOCK_LOCATION, Process.myUid(), packageName
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                ops.checkOpNoThrow(
+                    AppOpsManager.OPSTR_MOCK_LOCATION, Process.myUid(), packageName
+                )
+            }
+            mode == AppOpsManager.MODE_ALLOWED
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     private fun hasLocationPermission(): Boolean =
         ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) ==
             PackageManager.PERMISSION_GRANTED
@@ -117,3 +357,4 @@ class MainActivity : FlutterActivity() {
         ActivityCompat.requestPermissions(this, perms.toTypedArray(), 42)
     }
 }
+
