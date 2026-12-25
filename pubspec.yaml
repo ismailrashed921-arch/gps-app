@@ -1,7 +1,7 @@
 name: fake_gps
 description: Fake GPS - clean professional mock location app.
 publish_to: 'none'
-version: 2.1.2+9
+version: 2.1.4+11
 
 environment:
   sdk: '>=3.3.0 <4.0.0'
