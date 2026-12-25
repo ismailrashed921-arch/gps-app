@@ -722,7 +722,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   // Same as floating button: saved locations list.
                   // Tap a place to change to it; Off stops mock.
                   Container(
-                    width: 220,
+                    width: 202,
                     padding: const EdgeInsets.all(8),
                     decoration: BoxDecoration(
                       color: Colors.white,
@@ -758,7 +758,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           ),
                         ),
                         ConstrainedBox(
-                          constraints: const BoxConstraints(maxHeight: 300),
+                          constraints: const BoxConstraints(maxHeight: 282),
                           child: saved.isEmpty
                               ? const Padding(
                                   padding: EdgeInsets.symmetric(vertical: 14),
@@ -770,7 +770,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                   shrinkWrap: true,
                                   itemCount: saved.length,
                                   separatorBuilder: (_, __) =>
-                                      const SizedBox(height: 6),
+                                      const SizedBox(height: 7),
                                   itemBuilder: (_, i) {
                                     final place = saved[i];
                                     final active = running &&
@@ -788,7 +788,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                             active ? Colors.white : ink,
                                         alignment: Alignment.centerLeft,
                                         padding: const EdgeInsets.symmetric(
-                                            horizontal: 14, vertical: 11),
+                                            horizontal: 14, vertical: 8),
                                         shape: RoundedRectangleBorder(
                                             borderRadius:
                                                 BorderRadius.circular(14)),
@@ -799,7 +799,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                         setState(() => fabOpen = false);
                                       },
                                       child: Text(
-                                        active ? '✓ ${place.name}' : place.name,
+                                        active ? '◎  ✓ ${place.name}' : '◎  ${place.name}',
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
                                       ),
@@ -807,7 +807,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                   },
                                 ),
                         ),
-                        const SizedBox(height: 8),
+                        const SizedBox(height: 7),
                         FilledButton(
                           style: FilledButton.styleFrom(
                             backgroundColor: const Color(0xFFFFF1F2),
@@ -1236,7 +1236,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           children: [
             Container(
               padding:
-                  const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                  const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
               decoration: BoxDecoration(
                 color: const Color(0xFFF0FDF9),
                 borderRadius: BorderRadius.circular(14),
