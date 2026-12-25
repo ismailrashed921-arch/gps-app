@@ -83,6 +83,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   bool startOnLaunch = false;
   bool floating = true;
   bool autoBackup = true;
+  bool canOverlay = false;
+  bool mockSelected = false;
+  bool hasLocPerm = false;
+  LatLng? realPoint;
+  double? realAccuracy;
+  Timer? realTimer;
+  bool setupSheetShown = false;
 
   @override
   void initState() {
@@ -95,12 +102,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     timer?.cancel();
+    realTimer?.cancel();
     super.dispose();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) _syncFromNative();
+    if (state == AppLifecycleState.resumed) {
+      _syncFromNative();
+      _refreshSetup(startOverlayIfAllowed: true);
+      _startRealPolling();
+    }
   }
 
   /// Floating button may have changed place / on-off outside the app.
@@ -125,6 +137,70 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     } catch (_) {}
   }
 
+  /// Setup state: mock-app selection + overlay permission.
+  /// Starts the floating bubble automatically when permission is
+  /// already granted (never re-opens Settings on its own).
+  Future<void> _refreshSetup({bool startOverlayIfAllowed = false}) async {
+    try {
+      final overlay = await channel.invokeMethod<bool>('canOverlay') ?? false;
+      final mock = await channel.invokeMethod<bool>('mockAppSelected') ?? false;
+      final perm = await channel.invokeMethod<bool>('hasLocationPermission') ?? false;
+      if (!mounted) return;
+      setState(() {
+        canOverlay = overlay;
+        mockSelected = mock;
+        hasLocPerm = perm;
+      });
+      if (startOverlayIfAllowed && floating && overlay) {
+        await _call('overlay', {'on': true, 'request': false});
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _launchPermissions() async {
+    try { await channel.invokeMethod('requestLaunchPermissions'); } catch (_) {}
+    await _refreshSetup(startOverlayIfAllowed: true);
+    _startRealPolling();
+    if (mounted && (!hasLocPerm || !mockSelected || !canOverlay) && !setupSheetShown) {
+      setupSheetShown = true;
+      await _showSetupSheet();
+    }
+  }
+  void _startRealPolling() {
+    _call('startRealLocation');
+    _pollReal();
+    realTimer?.cancel();
+    realTimer = Timer.periodic(const Duration(seconds: 2), (_) => _pollReal());
+  }
+  Future<void> _pollReal() async {
+    try {
+      final r = await channel.invokeMethod<Map>('getRealLocation');
+      final lat=(r?['lat'] as num?)?.toDouble(); final lng=(r?['lng'] as num?)?.toDouble();
+      if (!mounted || lat==null || lng==null) return;
+      setState((){ realPoint=LatLng(lat,lng); realAccuracy=(r?['accuracy'] as num?)?.toDouble(); });
+    } catch (_) {}
+  }
+  Future<void> _showSetupSheet() async {
+    await showModalBottomSheet<void>(context: context, isScrollControlled: true,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+      builder: (ctx) => StatefulBuilder(builder: (ctx,setLocal){
+        Widget step(IconData icon,String title,String sub,bool done,String btn,VoidCallback onTap)=>ListTile(
+          leading: CircleAvatar(backgroundColor: done?teal.withValues(alpha:.12):const Color(0xFFFFF1F2), child: Icon(done?Icons.check:icon,color:done?teal:const Color(0xFFF43F5E))),
+          title:Text(title,style:const TextStyle(fontWeight:FontWeight.w700,color:ink)), subtitle:Text(sub),
+          trailing: done?null:FilledButton(style:FilledButton.styleFrom(backgroundColor:teal),onPressed:() async {onTap(); await Future.delayed(const Duration(milliseconds:600)); await _refreshSetup(startOverlayIfAllowed:true); setLocal((){});},child:Text(btn)));
+        return SafeArea(child: Padding(padding:const EdgeInsets.fromLTRB(20,18,20,20),child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+          const Text('Set up Fake GPS',style:TextStyle(fontSize:22,fontWeight:FontWeight.w800,color:ink)),
+          const SizedBox(height:4), const Text('One time only. Then pick a place and tap Start.',style:TextStyle(color:muted)),
+          const SizedBox(height:12),
+          step(Icons.location_on_outlined,'Location permission',hasLocPerm?'Allowed':'Needed to show your real location',hasLocPerm,'Allow',() async {await channel.invokeMethod('requestLaunchPermissions'); _startRealPolling();}),
+          step(Icons.developer_mode,'Mock location app',mockSelected?'Fake GPS selected':'Developer options → Select mock location app → Fake GPS',mockSelected,'Open',()=>_call('openDevOptions')),
+          step(Icons.bubble_chart_outlined,'Floating button',canOverlay?'Allowed over other apps':'Allow display over other apps',canOverlay,'Allow',() async {setState(()=>floating=true);_save();await _call('overlay',{'on':true,'request':true});}),
+          const SizedBox(height:12),
+          FilledButton(style:FilledButton.styleFrom(backgroundColor:teal,padding:const EdgeInsets.symmetric(vertical:14)),onPressed:()=>Navigator.pop(ctx),child:const Text('Done')),
+        ])));
+      }));
+    await _refreshSetup(startOverlayIfAllowed:true);
+  }
   Future<void> _load() async {
     final p = await SharedPreferences.getInstance();
     final raw = p.getString('saved');
@@ -151,8 +227,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       running = await channel.invokeMethod<bool>('isRunning') ?? false;
     } catch (_) {}
     if (mounted) setState(() {});
+    // Pin always in view: centre the map on the loaded place
+    // (initialCenter was the preset before prefs finished loading).
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      try {
+        mapController.move(selected.point, 15);
+      } catch (_) {}
+    });
     _save();
     if (keepAwake) _call('keepAwake', {'on': true});
+    await _refreshSetup(startOverlayIfAllowed: true);
+    await _launchPermissions();
     if (startOnLaunch && !running) _start();
   }
 
@@ -185,13 +270,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     });
   }
 
-  String _backupJson() => jsonEncode({
+  Map<String, dynamic> _backupData() => {
         'app': 'Fake GPS',
         'version': 2,
         'saved': saved.map((e) => e.toJson()).toList(),
         'intervalSec': intervalSec,
         'accuracy': accuracy,
-      });
+      };
+
+  String _backupJson() => jsonEncode(_backupData());
 
   Future<dynamic> _call(String method, [Map<String, dynamic>? args]) async {
     try {
@@ -207,13 +294,42 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _start() async {
-    final ok = await _call('start', {
+    dynamic ok;
+    try {
+      ok = await channel.invokeMethod('start', {
       'lat': selected.lat,
       'lng': selected.lng,
       'name': selected.area.isEmpty ? selected.name : selected.area,
       'intervalMs': intervalSec * 1000,
-      'accuracy': accuracy,
-    });
+        'accuracy': accuracy,
+      });
+    } on PlatformException catch (e) {
+      if (e.code == 'MOCK_NOT_SELECTED' && mounted) {
+        await _refreshSetup();
+        if (!mounted) return;
+        final go = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Select Fake GPS first'),
+            content: const Text(
+                'Developer options → Select mock location app → Fake GPS.\n\nThen come back and tap Start.'),
+            actions: [
+              TextButton(
+                  onPressed: () => Navigator.pop(ctx, false),
+                  child: const Text('Later')),
+              FilledButton(
+                  onPressed: () => Navigator.pop(ctx, true),
+                  child: const Text('Open Developer options')),
+            ],
+          ),
+        );
+        if (go == true) _call('openDevOptions');
+      } else if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(e.message ?? 'Something went wrong')));
+      }
+      return;
+    }
     if (ok == true) {
       setState(() {
         running = true;
@@ -240,14 +356,27 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     });
   }
 
-  void _pick(Place place, {bool goMap = false}) {
+  void _pick(Place place, {bool goMap = false, bool moveCamera = true}) {
     setState(() {
       selected = place;
       if (goMap) tab = 0;
     });
-    mapController.move(place.point, 15);
+    if (moveCamera) {
+      try {
+        mapController.move(place.point, 15);
+      } catch (_) {}
+    }
     _save();
     if (running) _start();
+  }
+
+  /// Tap (or long-press) on the map: pin moves to that exact spot.
+  /// Camera stays where it is — no jump, no zoom change.
+  void _tapPin(LatLng point) {
+    _pick(
+      Place('Selected place', '', point.latitude, point.longitude),
+      moveCamera: false,
+    );
   }
 
   @override
@@ -259,10 +388,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: tab,
-        onDestinationSelected: (i) => setState(() {
-          tab = i;
-          fabOpen = false;
-        }),
+        onDestinationSelected: (i) {
+          setState(() {
+            tab = i;
+            fabOpen = false;
+          });
+          if (i == 0) {
+            try {
+              mapController.move(
+                  selected.point, mapController.camera.zoom);
+            } catch (_) {}
+          }
+        },
         backgroundColor: Colors.white,
         indicatorColor: teal.withValues(alpha: 0.14),
         destinations: const [
@@ -292,25 +429,88 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           options: MapOptions(
             initialCenter: selected.point,
             initialZoom: 15,
-            onTap: (_, point) {
-              _pick(Place('Selected place', 'Dhaka', point.latitude,
-                  point.longitude));
-            },
+            onTap: (_, point) => _tapPin(point),
+            onLongPress: (_, point) => _tapPin(point),
           ),
           children: [
             TileLayer(
               urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
               userAgentPackageName: 'com.kilagbe.fakegps',
             ),
+            // Pin is ALWAYS on the map at the selected place:
+            // a dot on the exact coordinate + big pin above it,
+            // tip resting on the point, white halo so it is
+            // visible on any map colour.
+            if (realPoint != null)
+              CircleLayer(circles: [CircleMarker(point: realPoint!, radius: (realAccuracy ?? 20).clamp(10, 200).toDouble(), useRadiusInMeter: true, color: const Color(0xFF2563EB).withValues(alpha: .12), borderColor: const Color(0xFF2563EB).withValues(alpha: .35), borderStrokeWidth: 1)]),
             MarkerLayer(markers: [
+              if (realPoint != null)
+                Marker(point: realPoint!, width: 22, height: 22, child: Container(decoration: BoxDecoration(color: const Color(0xFF2563EB), shape: BoxShape.circle, border: Border.all(color: Colors.white, width: 3), boxShadow: const [BoxShadow(color: Colors.black38, blurRadius: 4)]))),
               Marker(
                 point: selected.point,
-                width: 52,
-                height: 52,
-                child: const Icon(Icons.location_on, color: teal, size: 52),
+                width: 18,
+                height: 18,
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: teal,
+                    shape: BoxShape.circle,
+                    border: Border.all(color: Colors.white, width: 3),
+                    boxShadow: const [
+                      BoxShadow(color: Colors.black38, blurRadius: 4)
+                    ],
+                  ),
+                ),
+              ),
+              Marker(
+                point: selected.point,
+                width: 56,
+                height: 56,
+                alignment: Alignment.topCenter,
+                child: const Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    Icon(Icons.location_on,
+                        color: Colors.white, size: 56),
+                    Icon(Icons.location_on, color: teal, size: 48),
+                  ],
+                ),
               ),
             ]),
           ],
+        ),
+        SafeArea(
+          child: Align(
+            alignment: Alignment.topLeft,
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(20),
+                  boxShadow: const [
+                    BoxShadow(
+                        color: Colors.black26,
+                        blurRadius: 8,
+                        offset: Offset(0, 2))
+                  ],
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(running?Icons.gps_fixed:Icons.gps_not_fixed, color: running?teal:muted, size: 16),
+                    const SizedBox(width: 6),
+                    Text(running?'Mock ON':'Mock OFF',
+                        style: TextStyle(
+                            color: ink,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600)),
+                  ],
+                ),
+              ),
+            ),
+          ),
         ),
         SafeArea(
           child: Align(
@@ -330,8 +530,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     mapController.move(mapController.camera.center, z - 1);
                   }),
                   const SizedBox(height: 8),
-                  _roundBtn(Icons.my_location,
-                      () => mapController.move(selected.point, 15)),
+                  _roundBtn(Icons.my_location, () { final t=realPoint??selected.point; mapController.move(t,15); if(realPoint==null) _launchPermissions(); }),
                 ],
               ),
             ),
@@ -363,6 +562,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       floating = false;
                     });
                     _save();
+                    _call('overlay', {'on': false});
                   }),
                   const SizedBox(height: 10),
                 ],
@@ -418,8 +618,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       ),
                   ],
                 ),
+                const SizedBox(height: 4),
+                Text(
+                  '${selected.lat.toStringAsFixed(6)}, ${selected.lng.toStringAsFixed(6)}',
+                  style: const TextStyle(color: muted, fontSize: 13),
+                ),
+                const SizedBox(height: 3),
+                Text(realPoint==null ? 'Real location: waiting…' : 'Real: ${realPoint!.latitude.toStringAsFixed(6)}, ${realPoint!.longitude.toStringAsFixed(6)}${realAccuracy==null?'':'  ±${realAccuracy!.toStringAsFixed(0)} m'}', style: const TextStyle(color: Color(0xFF2563EB), fontSize: 12.5, fontWeight: FontWeight.w600)),
                 const SizedBox(height: 12),
-                FilledButton(
+                Row(
+                  children: [
+                    Expanded(
+                      child: FilledButton(
                   style: FilledButton.styleFrom(
                     backgroundColor: running ? const Color(0xFFF43F5E) : teal,
                     foregroundColor: Colors.white,
@@ -429,8 +639,25 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     textStyle: const TextStyle(
                         fontSize: 16, fontWeight: FontWeight.w700),
                   ),
-                  onPressed: running ? _stop : _start,
-                  child: Text(running ? 'Stop' : 'Start'),
+                        onPressed: running ? _stop : _start,
+                        child: Text(running ? 'Stop' : 'Start'),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: teal,
+                        side: const BorderSide(color: teal),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 16, vertical: 15),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14)),
+                      ),
+                      onPressed: _addCurrent,
+                      icon: const Icon(Icons.bookmark_add_outlined),
+                      label: const Text('Save'),
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -496,7 +723,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               ),
               IconButton.filled(
                 style: IconButton.styleFrom(backgroundColor: teal),
-                onPressed: _addCurrent,
+                onPressed: _addByCoordinates,
                 icon: const Icon(Icons.add, color: Colors.white),
               ),
             ],
@@ -523,8 +750,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 title: Text(place.name,
                     style: const TextStyle(
                         fontWeight: FontWeight.w700, color: ink)),
-                subtitle: Text(place.area,
-                    style: const TextStyle(color: muted)),
+                subtitle: Text('${place.lat.toStringAsFixed(6)}, ${place.lng.toStringAsFixed(6)}', style: const TextStyle(color: muted, fontSize: 12.5)),
                 trailing: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -544,32 +770,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 onTap: () => _pick(place, goMap: true),
               ),
             ),
-          const SizedBox(height: 6),
-          OutlinedButton.icon(
-            style: OutlinedButton.styleFrom(
-              foregroundColor: teal,
-              side: const BorderSide(color: teal),
-              padding: const EdgeInsets.symmetric(vertical: 14),
-              shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(14)),
-            ),
-            onPressed: _addCurrent,
-            icon: const Icon(Icons.add),
-            label: const Text('Add place'),
-          ),
-          const SizedBox(height: 10),
-          OutlinedButton.icon(
-            style: OutlinedButton.styleFrom(
-              foregroundColor: teal,
-              side: const BorderSide(color: teal),
-              padding: const EdgeInsets.symmetric(vertical: 14),
-              shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(14)),
-            ),
-            onPressed: _addByCoordinates,
-            icon: const Icon(Icons.pin_drop_outlined),
-            label: const Text('Add by coordinates'),
-          ),
+          if (saved.isEmpty) const Padding(padding: EdgeInsets.only(top: 40), child: Center(child: Text('No saved places yet
+Tap + to add by coordinates, or Save a pin from the map.', textAlign: TextAlign.center, style: TextStyle(color: muted)))),
         ],
       ),
     );
@@ -584,27 +786,26 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setLocal) => AlertDialog(
-          title: const Text('Add by coordinates'),
+          title: const Text('Add place'),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               TextField(
                 controller: nameC,
-                decoration: const InputDecoration(hintText: 'Name, e.g. Home'),
+                decoration: const InputDecoration(labelText: 'Name', hintText: 'Home', border: OutlineInputBorder()),
               ),
+              const SizedBox(height: 12),
               TextField(
                 controller: latC,
                 keyboardType:
                     const TextInputType.numberWithOptions(decimal: true, signed: true),
-                decoration: const InputDecoration(
-                    hintText: 'Latitude, e.g. 23.7662'),
+                decoration: const InputDecoration(labelText: 'Latitude', hintText: '23.7662  (or paste lat, lng)', border: OutlineInputBorder()),
               ),
               TextField(
                 controller: lngC,
                 keyboardType:
                     const TextInputType.numberWithOptions(decimal: true, signed: true),
-                decoration: const InputDecoration(
-                    hintText: 'Longitude, e.g. 90.3589'),
+                decoration: const InputDecoration(labelText: 'Longitude', hintText: '90.3589', border: OutlineInputBorder()),
               ),
               if (error != null)
                 Padding(
@@ -620,8 +821,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 child: const Text('Cancel')),
             FilledButton(
               onPressed: () {
-                final lat = double.tryParse(latC.text.trim());
-                final lng = double.tryParse(lngC.text.trim());
+                var latText = latC.text.trim(); var lngText = lngC.text.trim();
+                if (latText.contains(',')) { final parts=latText.split(','); if(parts.length>=2){latText=parts[0].trim(); if(lngText.isEmpty) lngText=parts[1].trim();} }
+                final lat = double.tryParse(latText);
+                final lng = double.tryParse(lngText);
                 if (lat == null || lng == null) {
                   setLocal(() => error = 'Number ঠিক করে দাও');
                   return;
@@ -655,15 +858,28 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _addCurrent() async {
-    final controller = TextEditingController();
+    final pin = selected;
+    final controller = TextEditingController(
+        text: pin.name == 'Selected place' ? '' : pin.name);
     final name = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Save this place'),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          decoration: const InputDecoration(hintText: 'Name, e.g. Home'),
+        title: const Text('Save pin location'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '${pin.lat.toStringAsFixed(6)}, ${pin.lng.toStringAsFixed(6)}',
+              style: const TextStyle(color: muted, fontSize: 13),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: controller,
+              autofocus: true,
+              decoration: const InputDecoration(hintText: 'Name, e.g. Home'),
+            ),
+          ],
         ),
         actions: [
           TextButton(
@@ -675,14 +891,21 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         ],
       ),
     );
-    if (name == null || name.isEmpty) return;
+    if (name == null) return; // Cancel only; empty name still saves
+    final saveName = name.isEmpty ? 'Saved place' : name;
+    final place = Place(saveName, pin.area, pin.lat, pin.lng);
     setState(() {
+      selected = place;
       saved = [
-        Place(name, selected.area, selected.lat, selected.lng),
-        ...saved,
+        place,
+        ...saved.where((e) => !(e.lat == pin.lat && e.lng == pin.lng)),
       ];
     });
     _save();
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Saved: $saveName')));
+    }
   }
 
   // ---------- Settings (backup lives here) ----------
@@ -736,6 +959,47 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             ),
           ),
           const SizedBox(height: 20),
+          _section('SETUP'),
+          _card([
+            ListTile(
+              leading: Icon(hasLocPerm ? Icons.check_circle : Icons.error_outline, color: hasLocPerm ? teal : const Color(0xFFF43F5E)),
+              title: const Text('Location permission'),
+              subtitle: Text(hasLocPerm ? (realPoint==null?'Allowed — finding real location':'Real location showing on map') : 'Not allowed yet'),
+              trailing: FilledButton(style: FilledButton.styleFrom(backgroundColor: teal), onPressed: () async { await channel.invokeMethod('requestLaunchPermissions'); await _refreshSetup(startOverlayIfAllowed:true); _startRealPolling(); }, child: const Text('Allow')),
+            ),
+            ListTile(
+              leading: Icon(
+                  mockSelected ? Icons.check_circle : Icons.error_outline,
+                  color: mockSelected ? teal : const Color(0xFFF43F5E)),
+              title: const Text('Mock location app'),
+              subtitle: Text(mockSelected
+                  ? 'Fake GPS selected'
+                  : 'Not selected — Developer options'),
+              trailing: FilledButton(
+                style: FilledButton.styleFrom(backgroundColor: teal),
+                onPressed: () => _call('openDevOptions'),
+                child: const Text('Open'),
+              ),
+            ),
+            ListTile(
+              leading: Icon(
+                  canOverlay ? Icons.check_circle : Icons.error_outline,
+                  color: canOverlay ? teal : const Color(0xFFF43F5E)),
+              title: const Text('Floating over other apps'),
+              subtitle: Text(canOverlay ? 'Allowed' : 'Not allowed yet'),
+              trailing: FilledButton(
+                style: FilledButton.styleFrom(backgroundColor: teal),
+                onPressed: () async {
+                  setState(() => floating = true);
+                  _save();
+                  await _call('overlay', {'on': true, 'request': true});
+                  await _refreshSetup(startOverlayIfAllowed: true);
+                },
+                child: const Text('Allow'),
+              ),
+            ),
+          ]),
+          const SizedBox(height: 18),
           _section('LOCATION'),
           _card([
             _row('Accuracy', '${accuracy.toStringAsFixed(0)} m', () async {
@@ -764,14 +1028,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           const SizedBox(height: 18),
           _section('BACKUP'),
           _card([
-            _row('Export backup', 'Copy', () async {
-              await Clipboard.setData(ClipboardData(text: _backupJson()));
-              if (mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-                    content: Text('Backup copied — paste it somewhere safe')));
-              }
-            }),
-            _row('Import backup', 'Paste', _importBackup),
+            _row('Export backup', 'Save file', _exportBackup),
+            _row('Import backup', 'Choose file', _importBackup),
             SwitchListTile(
               title: const Text('Auto backup'),
               value: autoBackup,
@@ -787,13 +1045,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           _card([
             SwitchListTile(
               title: const Text('Floating button'),
-              subtitle: const Text('On map + over other apps'),
+              subtitle: Text(canOverlay ? 'On map + over other apps' : 'Tap Allow above first'),
               value: floating,
               activeThumbColor: teal,
               onChanged: (v) async {
                 setState(() => floating = v);
                 _save();
-                await _call('overlay', {'on': v});
+                await _call('overlay', {'on': v, 'request': v});
+                await _refreshSetup(startOverlayIfAllowed: v);
               },
             ),
             SwitchListTile(
@@ -870,33 +1129,60 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
   }
 
+  Future<void> _exportBackup() async {
+    final now = DateTime.now();
+    String two(int v) => v.toString().padLeft(2, '0');
+    final fileName =
+        'fake-gps-backup-${now.year}-${two(now.month)}-${two(now.day)}.json';
+    try {
+      // Android file picker (ACTION_CREATE_DOCUMENT): the user chooses
+      // where on the phone the backup file is saved. No copy-paste,
+      // no storage permission needed.
+      final savedName = await channel.invokeMethod<String>('exportBackupFile', {
+        'fileName': fileName,
+        'content': const JsonEncoder.withIndent('  ').convert(_backupData()),
+      });
+      if (!mounted || savedName == null) return; // picker cancelled
+      ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Backup saved: $savedName')));
+    } on PlatformException catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(e.message ?? 'Backup save failed')));
+      }
+    }
+  }
+
   Future<void> _importBackup() async {
-    final controller = TextEditingController();
-    final text = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Import backup'),
-        content: TextField(
-          controller: controller,
-          maxLines: 5,
-          decoration: const InputDecoration(hintText: 'Paste backup here'),
-        ),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Cancel')),
-          FilledButton(
-              onPressed: () => Navigator.pop(ctx, controller.text),
-              child: const Text('Import')),
-        ],
-      ),
-    );
-    if (text == null || text.trim().isEmpty) return;
+    String? text;
+    try {
+      // Android file picker (ACTION_OPEN_DOCUMENT): the user selects
+      // the backup file from the phone. No copy-paste.
+      text = await channel.invokeMethod<String>('importBackupFile');
+    } on PlatformException catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(e.message ?? 'Backup import failed')));
+      }
+      return;
+    }
+    if (text == null || text.trim().isEmpty) return; // picker cancelled
     try {
       final j = jsonDecode(text) as Map<String, dynamic>;
-      final list = (j['saved'] as List)
-          .map((e) => Place.fromJson(e as Map<String, dynamic>))
-          .toList();
+      final rawList = j['saved'];
+      if (rawList is! List) throw const FormatException('No saved places');
+      final list = rawList.map((e) {
+        final place = Place.fromJson(e as Map<String, dynamic>);
+        if (!place.lat.isFinite ||
+            !place.lng.isFinite ||
+            place.lat < -90 ||
+            place.lat > 90 ||
+            place.lng < -180 ||
+            place.lng > 180) {
+          throw const FormatException('Bad coordinate in backup');
+        }
+        return place;
+      }).toList();
       setState(() {
         saved = list;
         intervalSec = (j['intervalSec'] as num?)?.toInt() ?? intervalSec;
@@ -910,7 +1196,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Backup not valid')));
+            const SnackBar(content: Text('Backup file not valid')));
       }
     }
   }
