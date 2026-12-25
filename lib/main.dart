@@ -93,6 +93,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   LatLng? realPoint;
   double? realAccuracy;
   Timer? realTimer;
+  Timer? syncTimer;
+  DateTime? _lastLocalAt;
   bool setupSheetShown = false;
 
   @override
@@ -100,6 +102,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _load();
+    // Floating button sits OVER this app too: changing place there
+    // does not trigger a resume, so poll native state every second.
+    syncTimer = Timer.periodic(
+        const Duration(seconds: 1), (_) => _syncFromNative());
   }
 
   @override
@@ -107,6 +113,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     timer?.cancel();
     realTimer?.cancel();
+    syncTimer?.cancel();
     super.dispose();
   }
 
@@ -119,26 +126,72 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
-  /// Floating button may have changed place / on-off outside the app.
+  /// Floating button may have changed place / on-off outside the
+  /// app (or over this app). Native prefs are the source of truth:
+  /// pull selected place + running + start time into the UI.
   Future<void> _syncFromNative() async {
+    // A local pick/start/stop syncs to native async; do not let a
+    // poll in between revert it to the previous native place.
+    final last = _lastLocalAt;
+    if (last != null &&
+        DateTime.now().difference(last) <
+            const Duration(milliseconds: 1500)) {
+      return;
+    }
     try {
       final r = await channel.invokeMethod<Map>('getNativeSelected');
-      final isRun = await channel.invokeMethod<bool>('isRunning') ?? false;
-      if (!mounted) return;
-      setState(() => running = isRun);
-      final name = r?['name'] as String?;
-      final lat = (r?['lat'] as num?)?.toDouble();
-      final lng = (r?['lng'] as num?)?.toDouble();
-      if (name != null && lat != null && lng != null && lat != 0) {
-        if (name != selected.name ||
-            (lat - selected.lat).abs() > 0.00001 ||
-            (lng - selected.lng).abs() > 0.00001) {
-          setState(() =>
-              selected = Place(name, r?['area'] as String? ?? '', lat, lng));
+      if (!mounted || r == null) return;
+      final isRun = r['running'] as bool? ??
+          await channel.invokeMethod<bool>('isRunning') ??
+          false;
+      final name = r['name'] as String?;
+      final lat = (r['lat'] as num?)?.toDouble();
+      final lng = (r['lng'] as num?)?.toDouble();
+      final startedMs = (r['startedAtMs'] as num?)?.toInt() ?? 0;
+      var changed = false;
+      if (name != null && lat != null && lng != null && lat != 0 &&
+          (name != selected.name ||
+              (lat - selected.lat).abs() > 0.00001 ||
+              (lng - selected.lng).abs() > 0.00001)) {
+        selected = Place(name, r['area'] as String? ?? '', lat, lng);
+        changed = true;
+        try {
           mapController.move(selected.point, 15);
-        }
+        } catch (_) {}
+        // Persist locally WITHOUT syncNative back (no overwrite loop).
+        final p = await SharedPreferences.getInstance();
+        await p.setString('selectedName', selected.name);
+        await p.setString('selectedArea', selected.area);
+        await p.setDouble('selectedLat', selected.lat);
+        await p.setDouble('selectedLng', selected.lng);
       }
+      if (isRun != running) changed = true;
+      running = isRun;
+      if (running) {
+        startedAt = startedMs > 0
+            ? DateTime.fromMillisecondsSinceEpoch(startedMs)
+            : (startedAt ?? DateTime.now());
+        _ensureElapsedTimer();
+      } else {
+        startedAt = null;
+        elapsed = '';
+        timer?.cancel();
+      }
+      if (changed && mounted) setState(() {});
     } catch (_) {}
+  }
+
+  void _ensureElapsedTimer() {
+    timer?.cancel();
+    void tick() {
+      if (startedAt == null || !mounted) return;
+      final d = DateTime.now().difference(startedAt!);
+      final txt =
+          '${d.inMinutes.toString().padLeft(2, '0')}:${(d.inSeconds % 60).toString().padLeft(2, '0')}';
+      if (txt != elapsed) setState(() => elapsed = txt);
+    }
+    tick();
+    timer = Timer.periodic(const Duration(seconds: 1), (_) => tick());
   }
 
   /// Setup state: mock-app selection + overlay permission.
@@ -228,7 +281,24 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       selected = Place(name, p.getString('selectedArea') ?? '', lat, lng);
     }
     try {
-      running = await channel.invokeMethod<bool>('isRunning') ?? false;
+      // Floating button may have changed place while the app was
+      // closed: native selection wins, otherwise _save() below
+      // would overwrite it back to the old place.
+      final r = await channel.invokeMethod<Map>('getNativeSelected');
+      final nName = r?['name'] as String?;
+      final nLat = (r?['lat'] as num?)?.toDouble();
+      final nLng = (r?['lng'] as num?)?.toDouble();
+      if (nName != null && nLat != null && nLng != null && nLat != 0) {
+        selected = Place(nName, r?['area'] as String? ?? '', nLat, nLng);
+      }
+      running = r?['running'] as bool? ??
+          await channel.invokeMethod<bool>('isRunning') ??
+          false;
+      final startedMs = (r?['startedAtMs'] as num?)?.toInt() ?? 0;
+      if (running && startedMs > 0) {
+        startedAt = DateTime.fromMillisecondsSinceEpoch(startedMs);
+        _ensureElapsedTimer();
+      }
     } catch (_) {}
     if (mounted) setState(() {});
     // Pin always in view: centre the map on the loaded place
@@ -298,6 +368,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _start() async {
+    _lastLocalAt = DateTime.now();
     dynamic ok;
     try {
       ok = await channel.invokeMethod('start', {
@@ -340,17 +411,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         startedAt = DateTime.now();
         elapsed = '00:00';
       });
-      timer?.cancel();
-      timer = Timer.periodic(const Duration(seconds: 1), (_) {
-        if (startedAt == null) return;
-        final d = DateTime.now().difference(startedAt!);
-        setState(() => elapsed =
-            '${d.inMinutes.toString().padLeft(2, '0')}:${(d.inSeconds % 60).toString().padLeft(2, '0')}');
-      });
+      _ensureElapsedTimer();
     }
   }
 
   Future<void> _stop() async {
+    _lastLocalAt = DateTime.now();
     await _call('stop');
     timer?.cancel();
     setState(() {
@@ -361,6 +427,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   void _pick(Place place, {bool goMap = false, bool moveCamera = true}) {
+    _lastLocalAt = DateTime.now();
     setState(() {
       selected = place;
       if (goMap) tab = 0;
@@ -455,7 +522,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             // a dot on the exact coordinate + big pin above it,
             // tip resting on the point, white halo so it is
             // visible on any map colour.
-            if (realPoint != null)
+            if (!running && realPoint != null)
               CircleLayer(circles: [CircleMarker(point: realPoint!, radius: (realAccuracy ?? 20).clamp(10, 200).toDouble(), useRadiusInMeter: true, color: const Color(0xFF2563EB).withValues(alpha: .12), borderColor: const Color(0xFF2563EB).withValues(alpha: .35), borderStrokeWidth: 1)]),
             MarkerLayer(markers: [
               // Every saved place stays pinned on the map with its
@@ -512,7 +579,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     ),
                   ),
                 ),
-              if (realPoint != null)
+              if (!running && realPoint != null)
                 Marker(point: realPoint!, width: 22, height: 22, child: Container(decoration: BoxDecoration(color: const Color(0xFF2563EB), shape: BoxShape.circle, border: Border.all(color: Colors.white, width: 3), boxShadow: const [BoxShadow(color: Colors.black38, blurRadius: 4)]))),
               Marker(
                 point: selected.point,
@@ -598,7 +665,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     mapController.move(mapController.camera.center, z - 1);
                   }),
                   const SizedBox(height: 8),
-                  _roundBtn(Icons.my_location, () { final t=realPoint??selected.point; mapController.move(t,15); if(realPoint==null) _launchPermissions(); }),
+                  _roundBtn(Icons.my_location, () { final t=running?selected.point:(realPoint??selected.point); mapController.move(t,15); if(realPoint==null) _launchPermissions(); }),
                 ],
               ),
             ),
@@ -624,7 +691,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   // Same as floating button: saved locations list.
                   // Tap a place to change to it; Off stops mock.
                   Container(
-                    width: 196,
+                    width: 220,
                     padding: const EdgeInsets.all(8),
                     decoration: BoxDecoration(
                       color: Colors.white,
@@ -677,8 +744,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                     final place = saved[i];
                                     final active = running &&
                                         place.name == selected.name &&
-                                        place.lat == selected.lat &&
-                                        place.lng == selected.lng;
+                                        (place.lat - selected.lat).abs() <
+                                            0.00001 &&
+                                        (place.lng - selected.lng).abs() <
+                                            0.00001;
                                     return FilledButton(
                                       style: FilledButton.styleFrom(
                                         backgroundColor: active
@@ -738,12 +807,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     customBorder: const CircleBorder(),
                     onTap: () => setState(() => fabOpen = !fabOpen),
                     child: SizedBox(
-                      width: 36,
-                      height: 36,
+                      width: 46,
+                      height: 46,
                       child: Icon(
                           fabOpen ? Icons.close : Icons.gps_fixed,
                           color: Colors.white,
-                          size: 18),
+                          size: 22),
                     ),
                   ),
                 ),
@@ -797,7 +866,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   style: const TextStyle(color: muted, fontSize: 13),
                 ),
                 const SizedBox(height: 3),
-                Text(realPoint==null ? 'Real location: waiting…' : 'Real: ${realPoint!.latitude.toStringAsFixed(6)}, ${realPoint!.longitude.toStringAsFixed(6)}${realAccuracy==null?'':'  ±${realAccuracy!.toStringAsFixed(0)} m'}', style: const TextStyle(color: Color(0xFF2563EB), fontSize: 12.5, fontWeight: FontWeight.w600)),
+                Text(running ? 'Live location: ${selected.lat.toStringAsFixed(6)}, ${selected.lng.toStringAsFixed(6)}  \u00b1${accuracy.toStringAsFixed(0)} m' : (realPoint==null ? 'Real location: waiting\u2026' : 'Real: ${realPoint!.latitude.toStringAsFixed(6)}, ${realPoint!.longitude.toStringAsFixed(6)}${realAccuracy==null?'':'  \u00b1${realAccuracy!.toStringAsFixed(0)} m'}'), style: TextStyle(color: running ? teal : const Color(0xFF2563EB), fontSize: 12.5, fontWeight: FontWeight.w600)),
                 const SizedBox(height: 12),
                 Row(
                   children: [
