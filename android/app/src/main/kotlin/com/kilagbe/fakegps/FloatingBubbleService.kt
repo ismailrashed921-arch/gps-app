@@ -18,9 +18,11 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.ScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import android.text.TextUtils
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import org.json.JSONArray
@@ -28,16 +30,16 @@ import kotlin.math.abs
 
 /**
  * Floating button over other apps.
- * Tap: opens control menu — Start/Stop mock, next saved place,
- * open app, hide. Drag to move.
+ * Tap: opens the saved-location list. Tap a saved place to
+ * change mock location to it; Off stops mock. Drag to move.
  * Place data is synced from Flutter into "fakegps" preferences.
  */
 class FloatingBubbleService : Service() {
     private var windowManager: WindowManager? = null
     private var root: View? = null
     private var menu: LinearLayout? = null
-    private var toggleBtn: Button? = null
-    private var placeLabel: TextView? = null
+    private var listBox: LinearLayout? = null
+    private var offBtn: Button? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -70,42 +72,48 @@ class FloatingBubbleService : Service() {
         val bubbleSize = (56 * density).toInt()
         bubble.layoutParams = LinearLayout.LayoutParams(bubbleSize, bubbleSize)
 
-        toggleBtn = Button(this).apply {
-            text = if (MockLocationService.isRunning) "■ Stop" else "▶ Start"
-            setOnClickListener { toggleMock() }
+        // Saved-location list only: tap a place to change to it,
+        // Off stops mock. No Next/Open/Hide buttons.
+        // Fixed 248dp wide so names never wrap letter by letter.
+        val menuWidth = (248 * density).toInt()
+        listBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
         }
-        placeLabel = TextView(this).apply {
-            text = prefs().getString("name", "Mohammadpur")
-            setTextColor(0xFF102A2A.toInt())
-            textSize = 13f
-            gravity = Gravity.CENTER
+        val scroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            addView(listBox)
         }
-        val nextBtn = Button(this).apply {
-            text = "Next place ›"
-            setOnClickListener { nextPlace() }
-        }
-        val openBtn = Button(this).apply {
-            text = "Open app"
-            setOnClickListener { openApp() }
-        }
-        val hideBtn = Button(this).apply {
-            text = "Hide"
-            setOnClickListener { stopSelf() }
+        offBtn = Button(this).apply {
+            text = "Off"
+            textSize = 15f
+            isSingleLine = true
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                (52 * density).toInt()
+            ).apply { topMargin = (8 * density).toInt() }
+            setOnClickListener { turnOff() }
         }
         menu = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
-            setPadding(16, 12, 16, 12)
+            layoutParams = LinearLayout.LayoutParams(
+                menuWidth, LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            minimumWidth = menuWidth
+            setPadding(
+                (12 * density).toInt(), (12 * density).toInt(),
+                (12 * density).toInt(), (12 * density).toInt()
+            )
             background = GradientDrawable().apply {
                 cornerRadius = 20 * density
                 setColor(0xFFFFFFFF.toInt())
             }
             elevation = 10 * density
-            addView(placeLabel)
-            addView(toggleBtn)
-            addView(nextBtn)
-            addView(openBtn)
-            addView(hideBtn)
+            addView(scroll)
+            addView(offBtn)
         }
 
         val container = LinearLayout(this).apply {
@@ -149,6 +157,7 @@ class FloatingBubbleService : Service() {
                         refreshMenu()
                         menu?.visibility =
                             if (menu?.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+                        container.requestLayout()
                         windowManager?.updateViewLayout(container, params)
                     }
                     true
@@ -161,9 +170,73 @@ class FloatingBubbleService : Service() {
         windowManager?.addView(container, params)
     }
 
+    /** Rebuild the saved-location list from synced prefs. */
     private fun refreshMenu() {
-        toggleBtn?.text = if (MockLocationService.isRunning) "■ Stop" else "▶ Start"
-        placeLabel?.text = prefs().getString("name", "Mohammadpur")
+        val box = listBox ?: return
+        val density = resources.displayMetrics.density
+        box.removeAllViews()
+        offBtn?.text = if (MockLocationService.isRunning) "Off" else "Off (already off)"
+        val p = prefs()
+        val currentName = p.getString("name", "")
+        val currentLat = p.getFloat("lat", 0f).toDouble()
+        val currentLng = p.getFloat("lng", 0f).toDouble()
+        var count = 0
+        try {
+            val arr = JSONArray(p.getString("savedJson", "[]") ?: "[]")
+            for (i in 0 until arr.length()) {
+                val place = arr.getJSONObject(i)
+                val name = place.optString("name", "Saved place")
+                val area = place.optString("area", "")
+                val lat = place.optDouble("lat")
+                val lng = place.optDouble("lng")
+                val active = MockLocationService.isRunning &&
+                    name == currentName &&
+                    kotlin.math.abs(lat - currentLat) < 0.00001 &&
+                    kotlin.math.abs(lng - currentLng) < 0.00001
+                val btn = Button(this).apply {
+                    text = if (active) "✓ $name" else name
+                    textSize = 15f
+                    isSingleLine = true
+                    ellipsize = TextUtils.TruncateAt.END
+                    gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                    setPadding(
+                        (14 * density).toInt(), 0, (14 * density).toInt(), 0
+                    )
+                    if (active) {
+                        setTextColor(0xFFFFFFFF.toInt())
+                        background = GradientDrawable().apply {
+                            cornerRadius = 14 * density
+                            setColor(0xFF0D9488.toInt())
+                        }
+                    }
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        (52 * density).toInt()
+                    ).apply {
+                        if (count > 0) topMargin = (6 * density).toInt()
+                    }
+                    setOnClickListener { selectPlace(name, area, lat, lng) }
+                }
+                box.addView(btn)
+                count++
+            }
+        } catch (_: Throwable) { }
+        if (count == 0) {
+            box.addView(TextView(this).apply {
+                text = "No saved locations"
+                textSize = 15f
+                gravity = Gravity.CENTER
+                setTextColor(0xFF64748B.toInt())
+                setPadding(0, (14 * density).toInt(), 0, (14 * density).toInt())
+            })
+        }
+        // Cap list height (~6 rows) and scroll the rest.
+        val maxH = (6 * 58 * density).toInt()
+        (box.parent as? ScrollView)?.layoutParams =
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                if (count > 6) maxH else LinearLayout.LayoutParams.WRAP_CONTENT
+            )
     }
 
     private fun startMock() {
@@ -179,54 +252,26 @@ class FloatingBubbleService : Service() {
         ContextCompat.startForegroundService(this, intent)
     }
 
-    private fun toggleMock() {
-        if (MockLocationService.isRunning) {
-            startService(
-                Intent(this, MockLocationService::class.java)
-                    .setAction(MockLocationService.ACTION_STOP)
-            )
-            Toast.makeText(this, "Mock off", Toast.LENGTH_SHORT).show()
-        } else {
-            startMock()
-            Toast.makeText(
-                this, "Mock on: ${prefs().getString("name", "")}", Toast.LENGTH_SHORT
-            ).show()
-        }
-        toggleBtn?.postDelayed({ refreshMenu() }, 400)
+    /** Tap a saved place: change mock location to it right away. */
+    private fun selectPlace(name: String, area: String, lat: Double, lng: Double) {
+        prefs().edit()
+            .putString("name", name)
+            .putString("area", area)
+            .putFloat("lat", lat.toFloat())
+            .putFloat("lng", lng.toFloat())
+            .apply()
+        startMock()
+        Toast.makeText(this, name, Toast.LENGTH_SHORT).show()
+        menu?.postDelayed({ refreshMenu() }, 400)
     }
 
-    private fun nextPlace() {
-        val p = prefs()
-        val raw = p.getString("savedJson", null) ?: return
-        try {
-            val arr = JSONArray(raw)
-            if (arr.length() == 0) return
-            val current = p.getString("name", "")
-            var index = 0
-            for (i in 0 until arr.length()) {
-                if (arr.getJSONObject(i).optString("name") == current) {
-                    index = (i + 1) % arr.length()
-                    break
-                }
-            }
-            val place = arr.getJSONObject(index)
-            p.edit()
-                .putString("name", place.optString("name"))
-                .putString("area", place.optString("area"))
-                .putFloat("lat", place.optDouble("lat").toFloat())
-                .putFloat("lng", place.optDouble("lng").toFloat())
-                .apply()
-            refreshMenu()
-            Toast.makeText(this, place.optString("name"), Toast.LENGTH_SHORT).show()
-            if (MockLocationService.isRunning) startMock()
-        } catch (_: Throwable) { }
-    }
-
-    private fun openApp() {
-        val i = Intent(this, MainActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-        }
-        startActivity(i)
+    private fun turnOff() {
+        startService(
+            Intent(this, MockLocationService::class.java)
+                .setAction(MockLocationService.ACTION_STOP)
+        )
+        Toast.makeText(this, "Mock off", Toast.LENGTH_SHORT).show()
+        menu?.postDelayed({ refreshMenu() }, 400)
     }
 
     private fun startForegroundCompat() {
