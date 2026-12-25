@@ -40,6 +40,9 @@ class FloatingBubbleService : Service() {
     private var menu: LinearLayout? = null
     private var listBox: LinearLayout? = null
     private var offBtn: Button? = null
+    private var header: TextView? = null
+    private var scrim: View? = null
+    private var containerParams: WindowManager.LayoutParams? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -60,7 +63,7 @@ class FloatingBubbleService : Service() {
 
         val bubble = TextView(this).apply {
             text = "◎"
-            textSize = 26f
+            textSize = 16f
             gravity = Gravity.CENTER
             setTextColor(0xFFFFFFFF.toInt())
             background = GradientDrawable().apply {
@@ -69,13 +72,25 @@ class FloatingBubbleService : Service() {
             }
             elevation = 8 * density
         }
-        val bubbleSize = (56 * density).toInt()
+        val bubbleSize = (36 * density).toInt()
         bubble.layoutParams = LinearLayout.LayoutParams(bubbleSize, bubbleSize)
 
         // Saved-location list only: tap a place to change to it,
         // Off stops mock. No Next/Open/Hide buttons.
-        // Fixed 248dp wide so names never wrap letter by letter.
-        val menuWidth = (248 * density).toInt()
+        // Compact 196dp wide: tiny panel, names still one line.
+        val menuWidth = (196 * density).toInt()
+        header = TextView(this).apply {
+            text = "● GPS OFF    Saved"
+            textSize = 12f
+            isSingleLine = true
+            setTextColor(0xFF64748B.toInt())
+            setPadding((6 * density).toInt(), (2 * density).toInt(),
+                (6 * density).toInt(), (8 * density).toInt())
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
         listBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
@@ -87,12 +102,19 @@ class FloatingBubbleService : Service() {
             addView(listBox)
         }
         offBtn = Button(this).apply {
-            text = "Off"
-            textSize = 15f
+            text = "Turn OFF"
+            textSize = 13.5f
             isSingleLine = true
+            stateListAnimator = null
+            elevation = 0f
+            setTextColor(0xFFE11D48.toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = 13 * density
+                setColor(0xFFFFF1F2.toInt())
+            }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                (52 * density).toInt()
+                (42 * density).toInt()
             ).apply { topMargin = (8 * density).toInt() }
             setOnClickListener { turnOff() }
         }
@@ -104,14 +126,15 @@ class FloatingBubbleService : Service() {
             )
             minimumWidth = menuWidth
             setPadding(
-                (12 * density).toInt(), (12 * density).toInt(),
-                (12 * density).toInt(), (12 * density).toInt()
+                (8 * density).toInt(), (8 * density).toInt(),
+                (8 * density).toInt(), (8 * density).toInt()
             )
             background = GradientDrawable().apply {
-                cornerRadius = 20 * density
+                cornerRadius = 18 * density
                 setColor(0xFFFFFFFF.toInt())
             }
             elevation = 10 * density
+            addView(header)
             addView(scroll)
             addView(offBtn)
         }
@@ -135,6 +158,7 @@ class FloatingBubbleService : Service() {
             y = (220 * density).toInt()
         }
 
+        containerParams = params
         var downX = 0f
         var downY = 0f
         var startX = 0
@@ -154,11 +178,7 @@ class FloatingBubbleService : Service() {
                 }
                 MotionEvent.ACTION_UP -> {
                     if (abs(event.rawX - downX) < 12 && abs(event.rawY - downY) < 12) {
-                        refreshMenu()
-                        menu?.visibility =
-                            if (menu?.visibility == View.VISIBLE) View.GONE else View.VISIBLE
-                        container.requestLayout()
-                        windowManager?.updateViewLayout(container, params)
+                        if (menu?.visibility == View.VISIBLE) closeMenu() else openMenu()
                     }
                     true
                 }
@@ -170,12 +190,60 @@ class FloatingBubbleService : Service() {
         windowManager?.addView(container, params)
     }
 
+    /** Open menu with a full-screen transparent scrim behind it:
+     *  tapping anywhere outside the menu closes it. */
+    private fun openMenu() {
+        refreshMenu()
+        val wm = windowManager ?: return
+        if (scrim == null) {
+            val scrimView = View(this).apply {
+                setBackgroundColor(0x00000000)
+                setOnTouchListener { _, event ->
+                    if (event.action == MotionEvent.ACTION_DOWN) closeMenu()
+                    true
+                }
+            }
+            val scrimParams = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                PixelFormat.TRANSLUCENT
+            )
+            try { wm.addView(scrimView, scrimParams); scrim = scrimView } catch (_: Throwable) { }
+            // Re-add container so menu+bubble stay above the scrim.
+            val c = root; val cp = containerParams
+            if (c != null && cp != null) {
+                try { wm.removeView(c); wm.addView(c, cp) } catch (_: Throwable) { }
+            }
+        }
+        menu?.visibility = View.VISIBLE
+        root?.requestLayout()
+        val cp = containerParams
+        if (root != null && cp != null) {
+            try { wm.updateViewLayout(root, cp) } catch (_: Throwable) { }
+        }
+    }
+
+    private fun closeMenu() {
+        menu?.visibility = View.GONE
+        scrim?.let { try { windowManager?.removeView(it) } catch (_: Throwable) { } }
+        scrim = null
+        root?.requestLayout()
+        val cp = containerParams
+        if (root != null && cp != null) {
+            try { windowManager?.updateViewLayout(root, cp) } catch (_: Throwable) { }
+        }
+    }
+
     /** Rebuild the saved-location list from synced prefs. */
     private fun refreshMenu() {
         val box = listBox ?: return
         val density = resources.displayMetrics.density
         box.removeAllViews()
-        offBtn?.text = if (MockLocationService.isRunning) "Off" else "Off (already off)"
+        offBtn?.text = if (MockLocationService.isRunning) "Turn OFF" else "Turn OFF (already off)"
+        header?.text = if (MockLocationService.isRunning) "● GPS ON    Saved" else "● GPS OFF    Saved"
+        header?.setTextColor(if (MockLocationService.isRunning) 0xFF0D9488.toInt() else 0xFF64748B.toInt())
         val p = prefs()
         val currentName = p.getString("name", "")
         val currentLat = p.getFloat("lat", 0f).toDouble()
@@ -195,8 +263,10 @@ class FloatingBubbleService : Service() {
                     kotlin.math.abs(lng - currentLng) < 0.00001
                 val btn = Button(this).apply {
                     text = if (active) "✓ $name" else name
-                    textSize = 15f
+                    textSize = 13.5f
                     isSingleLine = true
+                    stateListAnimator = null
+                    elevation = 0f
                     ellipsize = TextUtils.TruncateAt.END
                     gravity = Gravity.START or Gravity.CENTER_VERTICAL
                     setPadding(
@@ -205,13 +275,19 @@ class FloatingBubbleService : Service() {
                     if (active) {
                         setTextColor(0xFFFFFFFF.toInt())
                         background = GradientDrawable().apply {
-                            cornerRadius = 14 * density
+                            cornerRadius = 13 * density
                             setColor(0xFF0D9488.toInt())
+                        }
+                    } else {
+                        setTextColor(0xFF102A2A.toInt())
+                        background = GradientDrawable().apply {
+                            cornerRadius = 13 * density
+                            setColor(0xFFF1F5F9.toInt())
                         }
                     }
                     layoutParams = LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.MATCH_PARENT,
-                        (52 * density).toInt()
+                        (42 * density).toInt()
                     ).apply {
                         if (count > 0) topMargin = (6 * density).toInt()
                     }
@@ -231,7 +307,7 @@ class FloatingBubbleService : Service() {
             })
         }
         // Cap list height (~6 rows) and scroll the rest.
-        val maxH = (6 * 58 * density).toInt()
+        val maxH = (6 * 48 * density).toInt()
         (box.parent as? ScrollView)?.layoutParams =
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -262,7 +338,7 @@ class FloatingBubbleService : Service() {
             .apply()
         startMock()
         Toast.makeText(this, name, Toast.LENGTH_SHORT).show()
-        menu?.postDelayed({ refreshMenu() }, 400)
+        closeMenu()
     }
 
     private fun turnOff() {
@@ -271,7 +347,7 @@ class FloatingBubbleService : Service() {
                 .setAction(MockLocationService.ACTION_STOP)
         )
         Toast.makeText(this, "Mock off", Toast.LENGTH_SHORT).show()
-        menu?.postDelayed({ refreshMenu() }, 400)
+        closeMenu()
     }
 
     private fun startForegroundCompat() {
@@ -298,6 +374,8 @@ class FloatingBubbleService : Service() {
     }
 
     override fun onDestroy() {
+        scrim?.let { try { windowManager?.removeView(it) } catch (_: Throwable) { } }
+        scrim = null
         root?.let { try { windowManager?.removeView(it) } catch (_: Throwable) { } }
         root = null
         super.onDestroy()
