@@ -770,8 +770,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 onTap: () => _pick(place, goMap: true),
               ),
             ),
-          if (saved.isEmpty) const Padding(padding: EdgeInsets.only(top: 40), child: Center(child: Text('No saved places yet
-Tap + to add by coordinates, or Save a pin from the map.', textAlign: TextAlign.center, style: TextStyle(color: muted)))),
+          if (saved.isEmpty) const Padding(padding: EdgeInsets.only(top: 40), child: Center(child: Text('No saved places yet. Tap + to add by coordinates, or Save a pin from the map.', textAlign: TextAlign.center, style: TextStyle(color: muted)))),
         ],
       ),
     );
