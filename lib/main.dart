@@ -23,12 +23,16 @@ class Place {
   LatLng get point => LatLng(lat, lng);
   Map<String, dynamic> toJson() =>
       {'name': name, 'area': area, 'lat': lat, 'lng': lng};
-  factory Place.fromJson(Map<String, dynamic> j) => Place(
-        j['name'] as String? ?? 'Place',
-        j['area'] as String? ?? '',
-        (j['lat'] as num).toDouble(),
-        (j['lng'] as num).toDouble(),
-      );
+  factory Place.fromJson(Map<String, dynamic> j) {
+    double coord(Object? v) =>
+        v is num ? v.toDouble() : double.parse(v.toString());
+    return Place(
+      j['name']?.toString() ?? 'Place',
+      j['area']?.toString() ?? '',
+      coord(j['lat'] ?? j['latitude']),
+      coord(j['lng'] ?? j['lon'] ?? j['longitude']),
+    );
+  }
 }
 
 const presetPlaces = <Place>[
@@ -299,7 +303,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       ok = await channel.invokeMethod('start', {
       'lat': selected.lat,
       'lng': selected.lng,
-      'name': selected.area.isEmpty ? selected.name : selected.area,
+      'name': selected.name == 'Selected place' && selected.area.isNotEmpty ? selected.area : selected.name,
       'intervalMs': intervalSec * 1000,
         'accuracy': accuracy,
       });
@@ -444,6 +448,60 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             if (realPoint != null)
               CircleLayer(circles: [CircleMarker(point: realPoint!, radius: (realAccuracy ?? 20).clamp(10, 200).toDouble(), useRadiusInMeter: true, color: const Color(0xFF2563EB).withValues(alpha: .12), borderColor: const Color(0xFF2563EB).withValues(alpha: .35), borderStrokeWidth: 1)]),
             MarkerLayer(markers: [
+              // Every saved place stays pinned on the map with its
+              // name. Tap a saved pin to select that place.
+              for (final place in saved)
+                Marker(
+                  point: place.point,
+                  width: 124,
+                  height: 82,
+                  alignment: Alignment.topCenter,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => _pick(place, moveCamera: false),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          constraints: const BoxConstraints(maxWidth: 118),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: teal, width: 1),
+                            boxShadow: const [
+                              BoxShadow(color: Colors.black26, blurRadius: 4)
+                            ],
+                          ),
+                          child: Text(
+                            place.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                                color: ink,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                        // Selected place already has the big pin
+                        // below; only its name label is added here.
+                        if ((place.lat - selected.lat).abs() > 0.000001 ||
+                            (place.lng - selected.lng).abs() > 0.000001)
+                          const Stack(
+                            alignment: Alignment.center,
+                            children: [
+                              Icon(Icons.location_on,
+                                  color: Colors.white, size: 42),
+                              Icon(Icons.location_on,
+                                  color: darkTeal, size: 35),
+                            ],
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
               if (realPoint != null)
                 Marker(point: realPoint!, width: 22, height: 22, child: Container(decoration: BoxDecoration(color: const Color(0xFF2563EB), shape: BoxShape.circle, border: Border.all(color: Colors.white, width: 3), boxShadow: const [BoxShadow(color: Colors.black38, blurRadius: 4)]))),
               Marker(
@@ -545,25 +603,86 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
                 if (fabOpen) ...[
-                  _fabAction(running ? 'Stop' : 'Start',
-                      running ? Icons.stop : Icons.play_arrow, () {
-                    setState(() => fabOpen = false);
-                    running ? _stop() : _start();
-                  }),
-                  _fabAction('Saved', Icons.bookmark, () {
-                    setState(() {
-                      fabOpen = false;
-                      tab = 1;
-                    });
-                  }),
-                  _fabAction('Hide', Icons.visibility_off, () {
-                    setState(() {
-                      fabOpen = false;
-                      floating = false;
-                    });
-                    _save();
-                    _call('overlay', {'on': false});
-                  }),
+                  // Same as floating button: saved locations list.
+                  // Tap a place to change to it; Off stops mock.
+                  Container(
+                    width: 248,
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(20),
+                      boxShadow: const [
+                        BoxShadow(color: Colors.black26, blurRadius: 18, offset: Offset(0, 6))
+                      ],
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxHeight: 348),
+                          child: saved.isEmpty
+                              ? const Padding(
+                                  padding: EdgeInsets.symmetric(vertical: 14),
+                                  child: Text('No saved locations',
+                                      textAlign: TextAlign.center,
+                                      style: TextStyle(color: muted)),
+                                )
+                              : ListView.separated(
+                                  shrinkWrap: true,
+                                  itemCount: saved.length,
+                                  separatorBuilder: (_, __) =>
+                                      const SizedBox(height: 6),
+                                  itemBuilder: (_, i) {
+                                    final place = saved[i];
+                                    final active = running &&
+                                        place.name == selected.name &&
+                                        place.lat == selected.lat &&
+                                        place.lng == selected.lng;
+                                    return FilledButton(
+                                      style: FilledButton.styleFrom(
+                                        backgroundColor: active
+                                            ? teal
+                                            : const Color(0xFFF1F5F9),
+                                        foregroundColor:
+                                            active ? Colors.white : ink,
+                                        alignment: Alignment.centerLeft,
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 14, vertical: 14),
+                                        shape: RoundedRectangleBorder(
+                                            borderRadius:
+                                                BorderRadius.circular(14)),
+                                      ),
+                                      onPressed: () {
+                                        _pick(place, moveCamera: false);
+                                        if (!running) _start();
+                                      },
+                                      child: Text(
+                                        active ? '✓ ${place.name}' : place.name,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    );
+                                  },
+                                ),
+                        ),
+                        const SizedBox(height: 8),
+                        FilledButton(
+                          style: FilledButton.styleFrom(
+                            backgroundColor: const Color(0xFFF1F5F9),
+                            foregroundColor: ink,
+                            padding: const EdgeInsets.symmetric(vertical: 14),
+                            shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(14)),
+                          ),
+                          onPressed: () {
+                            if (running) _stop();
+                          },
+                          child: Text(running ? 'Off' : 'Off (already off)'),
+                        ),
+                      ],
+                    ),
+                  ),
                   const SizedBox(height: 10),
                 ],
                 FloatingActionButton(
@@ -597,7 +716,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   children: [
                     Expanded(
                       child: Text(
-                        selected.area.isEmpty ? selected.name : selected.area,
+                        selected.name == 'Selected place' && selected.area.isNotEmpty ? selected.area : selected.name,
                         style: const TextStyle(
                             fontSize: 19, fontWeight: FontWeight.w700, color: ink),
                       ),
@@ -683,23 +802,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
   }
 
-  Widget _fabAction(String label, IconData icon, VoidCallback onTap) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: FilledButton.icon(
-        style: FilledButton.styleFrom(
-          backgroundColor: Colors.white,
-          foregroundColor: teal,
-          elevation: 3,
-          shape:
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-        ),
-        onPressed: onTap,
-        icon: Icon(icon, size: 18),
-        label: Text(label),
-      ),
-    );
-  }
 
   // ---------- Saved ----------
   Widget _savedScreen() {
@@ -1027,8 +1129,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           const SizedBox(height: 18),
           _section('BACKUP'),
           _card([
-            _row('Export backup', 'Save file', _exportBackup),
-            _row('Import backup', 'Choose file', _importBackup),
+            _row('Export JSON backup', 'Save .json file', _exportBackup),
+            _row('Import JSON backup', 'Choose .json file', _importBackup),
             SwitchListTile(
               title: const Text('Auto backup'),
               value: autoBackup,
@@ -1167,8 +1269,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
     if (text == null || text.trim().isEmpty) return; // picker cancelled
     try {
-      final j = jsonDecode(text) as Map<String, dynamic>;
-      final rawList = j['saved'];
+      final decoded = jsonDecode(text);
+      // New backup: {"saved":[...]}. Old app backup file
+      // saved_locations_backup.json: [{name,lat,lng}, ...].
+      final Map<String, dynamic> j =
+          decoded is Map<String, dynamic> ? decoded : <String, dynamic>{};
+      final rawList = decoded is List
+          ? decoded
+          : (j['saved'] ?? j['locations'] ?? j['places']);
       if (rawList is! List) throw const FormatException('No saved places');
       final list = rawList.map((e) {
         final place = Place.fromJson(e as Map<String, dynamic>);
@@ -1184,10 +1292,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       }).toList();
       setState(() {
         saved = list;
+        if (list.isNotEmpty) selected = list.first;
         intervalSec = (j['intervalSec'] as num?)?.toInt() ?? intervalSec;
         accuracy = (j['accuracy'] as num?)?.toDouble() ?? accuracy;
       });
       _save();
+      if (list.isNotEmpty) {
+        try {
+          mapController.move(list.first.point, 15);
+        } catch (_) {}
+      }
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(content: Text('${list.length} places restored')));
