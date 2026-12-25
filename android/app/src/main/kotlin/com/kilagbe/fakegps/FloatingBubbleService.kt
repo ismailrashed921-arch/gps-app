@@ -77,12 +77,13 @@ class FloatingBubbleService : Service() {
 
         // Saved-location list only: tap a place to change to it,
         // Off stops mock. No Next/Open/Hide buttons.
-        // Compact 220dp wide panel, names still one line.
-        val menuWidth = (220 * density).toInt()
+        // Compact spaced panel (approved demo): 202dp, 40dp rows, 7dp gaps.
+        val menuWidth = (202 * density).toInt()
         header = TextView(this).apply {
             text = "● GPS OFF    Saved"
-            textSize = 12f
+            textSize = 12.5f
             isSingleLine = true
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
             setTextColor(0xFF64748B.toInt())
             setPadding((6 * density).toInt(), (2 * density).toInt(),
                 (6 * density).toInt(), (8 * density).toInt())
@@ -114,8 +115,8 @@ class FloatingBubbleService : Service() {
             }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                (46 * density).toInt()
-            ).apply { topMargin = (8 * density).toInt() }
+                (40 * density).toInt()
+            ).apply { topMargin = (7 * density).toInt() }
             setOnClickListener { turnOff() }
         }
         menu = LinearLayout(this).apply {
@@ -262,7 +263,7 @@ class FloatingBubbleService : Service() {
                     kotlin.math.abs(lat - currentLat) < 0.00001 &&
                     kotlin.math.abs(lng - currentLng) < 0.00001
                 val btn = Button(this).apply {
-                    text = if (active) "✓ $name" else name
+                    text = if (active) "◎  ✓ $name" else "◎  $name"
                     textSize = 13.5f
                     isSingleLine = true
                     stateListAnimator = null
@@ -287,9 +288,9 @@ class FloatingBubbleService : Service() {
                     }
                     layoutParams = LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.MATCH_PARENT,
-                        (46 * density).toInt()
+                        (40 * density).toInt()
                     ).apply {
-                        if (count > 0) topMargin = (6 * density).toInt()
+                        if (count > 0) topMargin = (7 * density).toInt()
                     }
                     setOnClickListener { selectPlace(name, area, lat, lng) }
                 }
@@ -307,7 +308,7 @@ class FloatingBubbleService : Service() {
             })
         }
         // Cap list height (~6 rows) and scroll the rest.
-        val maxH = (6 * 52 * density).toInt()
+        val maxH = (6 * 47 * density).toInt()
         (box.parent as? ScrollView)?.layoutParams =
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
