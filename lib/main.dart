@@ -433,6 +433,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           options: MapOptions(
             initialCenter: selected.point,
             initialZoom: 15,
+            minZoom: 10,
+            maxZoom: 18,
+            // Map locked: no drag/pan movement at all.
+            // Zoom only (pinch or the + / - buttons).
+            // Tap still drops the pin; selecting a saved
+            // place or my-location recentres the map.
+            interactionOptions: const InteractionOptions(
+              flags: InteractiveFlag.pinchZoom |
+                  InteractiveFlag.scrollWheelZoom,
+            ),
             onTap: (_, point) => _tapPin(point),
             onLongPress: (_, point) => _tapPin(point),
           ),
@@ -594,6 +604,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             ),
           ),
         ),
+        if (floating && fabOpen)
+          Positioned.fill(
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => setState(() => fabOpen = false),
+              child: const ColoredBox(color: Colors.transparent),
+            ),
+          ),
         if (floating)
           Positioned(
             right: 16,
@@ -606,8 +624,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   // Same as floating button: saved locations list.
                   // Tap a place to change to it; Off stops mock.
                   Container(
-                    width: 248,
-                    padding: const EdgeInsets.all(12),
+                    width: 196,
+                    padding: const EdgeInsets.all(8),
                     decoration: BoxDecoration(
                       color: Colors.white,
                       borderRadius: BorderRadius.circular(20),
@@ -619,8 +637,30 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       mainAxisSize: MainAxisSize.min,
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(6, 2, 6, 8),
+                          child: Row(
+                            children: [
+                              Icon(Icons.circle,
+                                  size: 9,
+                                  color: running
+                                      ? teal
+                                      : const Color(0xFFCBD5E1)),
+                              const SizedBox(width: 6),
+                              Text(running ? 'GPS ON' : 'GPS OFF',
+                                  style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w800,
+                                      color: running ? teal : muted)),
+                              const Spacer(),
+                              const Text('Saved',
+                                  style: TextStyle(
+                                      fontSize: 11.5, color: muted)),
+                            ],
+                          ),
+                        ),
                         ConstrainedBox(
-                          constraints: const BoxConstraints(maxHeight: 348),
+                          constraints: const BoxConstraints(maxHeight: 300),
                           child: saved.isEmpty
                               ? const Padding(
                                   padding: EdgeInsets.symmetric(vertical: 14),
@@ -648,7 +688,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                             active ? Colors.white : ink,
                                         alignment: Alignment.centerLeft,
                                         padding: const EdgeInsets.symmetric(
-                                            horizontal: 14, vertical: 14),
+                                            horizontal: 14, vertical: 11),
                                         shape: RoundedRectangleBorder(
                                             borderRadius:
                                                 BorderRadius.circular(14)),
@@ -656,6 +696,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                       onPressed: () {
                                         _pick(place, moveCamera: false);
                                         if (!running) _start();
+                                        setState(() => fabOpen = false);
                                       },
                                       child: Text(
                                         active ? '✓ ${place.name}' : place.name,
@@ -669,29 +710,42 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         const SizedBox(height: 8),
                         FilledButton(
                           style: FilledButton.styleFrom(
-                            backgroundColor: const Color(0xFFF1F5F9),
-                            foregroundColor: ink,
-                            padding: const EdgeInsets.symmetric(vertical: 14),
+                            backgroundColor: const Color(0xFFFFF1F2),
+                            foregroundColor: const Color(0xFFE11D48),
+                            padding: const EdgeInsets.symmetric(vertical: 10),
                             shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(14)),
+                                borderRadius: BorderRadius.circular(13)),
+                            textStyle: const TextStyle(
+                                fontWeight: FontWeight.w700),
                           ),
                           onPressed: () {
                             if (running) _stop();
+                            setState(() => fabOpen = false);
                           },
-                          child: Text(running ? 'Off' : 'Off (already off)'),
+                          child: Text(
+                              running ? 'Turn OFF' : 'Turn OFF (already off)'),
                         ),
                       ],
                     ),
                   ),
                   const SizedBox(height: 10),
                 ],
-                FloatingActionButton(
-                  heroTag: 'fab',
-                  backgroundColor: teal,
-                  foregroundColor: Colors.white,
+                Material(
+                  color: teal,
                   shape: const CircleBorder(),
-                  onPressed: () => setState(() => fabOpen = !fabOpen),
-                  child: Icon(fabOpen ? Icons.close : Icons.gps_fixed),
+                  elevation: 6,
+                  child: InkWell(
+                    customBorder: const CircleBorder(),
+                    onTap: () => setState(() => fabOpen = !fabOpen),
+                    child: SizedBox(
+                      width: 36,
+                      height: 36,
+                      child: Icon(
+                          fabOpen ? Icons.close : Icons.gps_fixed,
+                          color: Colors.white,
+                          size: 18),
+                    ),
+                  ),
                 ),
               ],
             ),
@@ -878,6 +932,28 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
   }
 
+  InputDecoration _coordField(String label, String hint, IconData icon) {
+    OutlineInputBorder border(Color c, double w) => OutlineInputBorder(
+        borderRadius: BorderRadius.circular(16),
+        borderSide: BorderSide(color: c, width: w));
+    return InputDecoration(
+      labelText: label,
+      hintText: hint,
+      hintStyle: const TextStyle(color: Color(0xFF94A3B8), fontSize: 13),
+      labelStyle: const TextStyle(color: muted, fontWeight: FontWeight.w600),
+      floatingLabelStyle:
+          const TextStyle(color: teal, fontWeight: FontWeight.w700),
+      prefixIcon: Icon(icon, color: teal, size: 20),
+      filled: true,
+      fillColor: const Color(0xFFF0FDF9),
+      contentPadding:
+          const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+      enabledBorder: border(const Color(0xFFCCFBF1), 1),
+      focusedBorder: border(teal, 1.6),
+      border: border(const Color(0xFFCCFBF1), 1),
+    );
+  }
+
   Future<void> _addByCoordinates() async {
     final nameC = TextEditingController();
     final latC = TextEditingController();
@@ -887,40 +963,100 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setLocal) => AlertDialog(
-          title: const Text('Add place'),
+          backgroundColor: Colors.white,
+          insetPadding:
+              const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(26)),
+          titlePadding: const EdgeInsets.fromLTRB(22, 22, 22, 6),
+          contentPadding: const EdgeInsets.fromLTRB(22, 10, 22, 4),
+          actionsPadding: const EdgeInsets.fromLTRB(16, 6, 16, 16),
+          title: const Row(children: [
+            CircleAvatar(
+                radius: 22,
+                backgroundColor: Color(0xFFCCFBF1),
+                child: Icon(Icons.add_location_alt, color: teal, size: 22)),
+            SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Add place',
+                      style: TextStyle(
+                          fontSize: 19,
+                          fontWeight: FontWeight.w800,
+                          color: ink)),
+                  SizedBox(height: 2),
+                  Text('Save a place by its coordinates',
+                      style: TextStyle(fontSize: 12.5, color: muted)),
+                ],
+              ),
+            ),
+          ]),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               TextField(
                 controller: nameC,
-                decoration: const InputDecoration(labelText: 'Name', hintText: 'Home', border: OutlineInputBorder()),
+                textCapitalization: TextCapitalization.words,
+                decoration: _coordField('Name', 'e.g. Home', Icons.place_outlined),
               ),
               const SizedBox(height: 12),
               TextField(
                 controller: latC,
                 keyboardType:
                     const TextInputType.numberWithOptions(decimal: true, signed: true),
-                decoration: const InputDecoration(labelText: 'Latitude', hintText: '23.7662  (or paste lat, lng)', border: OutlineInputBorder()),
+                decoration: _coordField('Latitude', '23.766200', Icons.my_location),
               ),
+              const SizedBox(height: 12),
               TextField(
                 controller: lngC,
                 keyboardType:
                     const TextInputType.numberWithOptions(decimal: true, signed: true),
-                decoration: const InputDecoration(labelText: 'Longitude', hintText: '90.3589', border: OutlineInputBorder()),
+                decoration: _coordField('Longitude', '90.358900', Icons.explore_outlined),
+              ),
+              const Padding(
+                padding: EdgeInsets.only(top: 10, left: 4),
+                child: Text('Tip: paste "lat, lng" in Latitude — both fill in.',
+                    style: TextStyle(fontSize: 11.5, color: muted)),
               ),
               if (error != null)
-                Padding(
-                  padding: const EdgeInsets.only(top: 10),
-                  child: Text(error!,
-                      style: const TextStyle(color: Color(0xFFF43F5E))),
+                Container(
+                  margin: const EdgeInsets.only(top: 10),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFFF1F2),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Row(children: [
+                    const Icon(Icons.error_outline,
+                        size: 16, color: Color(0xFFE11D48)),
+                    const SizedBox(width: 8),
+                    Expanded(
+                        child: Text(error!,
+                            style: const TextStyle(
+                                color: Color(0xFFE11D48),
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600))),
+                  ]),
                 ),
             ],
           ),
           actions: [
             TextButton(
                 onPressed: () => Navigator.pop(ctx),
+                style: TextButton.styleFrom(foregroundColor: muted),
                 child: const Text('Cancel')),
             FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: teal,
+                foregroundColor: Colors.white,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 26, vertical: 13),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14)),
+                textStyle: const TextStyle(fontWeight: FontWeight.w700),
+              ),
               onPressed: () {
                 var latText = latC.text.trim(); var lngText = lngC.text.trim();
                 if (latText.contains(',')) { final parts=latText.split(','); if(parts.length>=2){latText=parts[0].trim(); if(lngText.isEmpty) lngText=parts[1].trim();} }
@@ -965,28 +1101,84 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final name = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Save pin location'),
+        backgroundColor: Colors.white,
+        insetPadding:
+            const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(26)),
+        titlePadding: const EdgeInsets.fromLTRB(22, 22, 22, 6),
+        contentPadding: const EdgeInsets.fromLTRB(22, 10, 22, 4),
+        actionsPadding: const EdgeInsets.fromLTRB(16, 6, 16, 16),
+        title: const Row(children: [
+          CircleAvatar(
+              radius: 22,
+              backgroundColor: Color(0xFFCCFBF1),
+              child: Icon(Icons.push_pin, color: teal, size: 22)),
+          SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Save pin location',
+                    style: TextStyle(
+                        fontSize: 19,
+                        fontWeight: FontWeight.w800,
+                        color: ink)),
+                SizedBox(height: 2),
+                Text('This pin will stay on the map',
+                    style: TextStyle(fontSize: 12.5, color: muted)),
+              ],
+            ),
+          ),
+        ]),
         content: Column(
           mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text(
-              '${pin.lat.toStringAsFixed(6)}, ${pin.lng.toStringAsFixed(6)}',
-              style: const TextStyle(color: muted, fontSize: 13),
+            Container(
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF0FDF9),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: const Color(0xFFCCFBF1)),
+              ),
+              child: Row(children: [
+                const Icon(Icons.my_location, size: 17, color: teal),
+                const SizedBox(width: 9),
+                Text(
+                  '${pin.lat.toStringAsFixed(6)}, ${pin.lng.toStringAsFixed(6)}',
+                  style: const TextStyle(
+                      color: ink,
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w700),
+                ),
+              ]),
             ),
-            const SizedBox(height: 10),
+            const SizedBox(height: 14),
             TextField(
               controller: controller,
               autofocus: true,
-              decoration: const InputDecoration(hintText: 'Name, e.g. Home'),
+              textCapitalization: TextCapitalization.words,
+              decoration:
+                  _coordField('Name', 'e.g. Home', Icons.place_outlined),
             ),
           ],
         ),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(ctx),
+              style: TextButton.styleFrom(foregroundColor: muted),
               child: const Text('Cancel')),
           FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: teal,
+                foregroundColor: Colors.white,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 26, vertical: 13),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14)),
+                textStyle: const TextStyle(fontWeight: FontWeight.w700),
+              ),
               onPressed: () => Navigator.pop(ctx, controller.text.trim()),
               child: const Text('Save')),
         ],
