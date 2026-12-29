@@ -90,6 +90,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   bool canOverlay = false;
   bool mockSelected = false;
   bool hasLocPerm = false;
+  bool batteryExempt = false;
+  bool prefsRunning = false;
+  int _startGen = 0;
   LatLng? realPoint;
   double? realAccuracy;
   Timer? realTimer;
@@ -217,11 +220,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       final overlay = await channel.invokeMethod<bool>('canOverlay') ?? false;
       final mock = await channel.invokeMethod<bool>('mockAppSelected') ?? false;
       final perm = await channel.invokeMethod<bool>('hasLocationPermission') ?? false;
+      final battery = await channel.invokeMethod<bool>('batteryExempt') ?? false;
       if (!mounted) return;
       setState(() {
         canOverlay = overlay;
         mockSelected = mock;
         hasLocPerm = perm;
+        batteryExempt = battery;
       });
       if (startOverlayIfAllowed && floating && overlay) {
         await _call('overlay', {'on': true, 'request': false});
@@ -233,7 +238,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     try { await channel.invokeMethod('requestLaunchPermissions'); } catch (_) {}
     await _refreshSetup(startOverlayIfAllowed: true);
     _startRealPolling();
-    if (mounted && (!hasLocPerm || !mockSelected || !canOverlay) && !setupSheetShown) {
+    if (mounted && (!hasLocPerm || !mockSelected || !canOverlay || !batteryExempt) && !setupSheetShown) {
       setupSheetShown = true;
       await _showSetupSheet();
     }
@@ -249,17 +254,26 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       final r = await channel.invokeMethod<Map>('getRealLocation');
       final lat=(r?['lat'] as num?)?.toDouble(); final lng=(r?['lng'] as num?)?.toDouble();
       if (!mounted || lat==null || lng==null) return;
-      setState((){ realPoint=LatLng(lat,lng); realAccuracy=(r?['accuracy'] as num?)?.toDouble(); });
+      final acc=(r?['accuracy'] as num?)?.toDouble();
+      // Skip the rebuild when nothing moved: this poll runs
+      // every 2s and rebuilt the whole map each time.
+      if (realPoint != null &&
+          (realPoint!.latitude - lat).abs() < 0.000001 &&
+          (realPoint!.longitude - lng).abs() < 0.000001 &&
+          realAccuracy == acc) {
+        return;
+      }
+      setState((){ realPoint=LatLng(lat,lng); realAccuracy=acc; });
     } catch (_) {}
   }
   Future<void> _showSetupSheet() async {
     await showModalBottomSheet<void>(context: context, isScrollControlled: true,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
       builder: (ctx) => StatefulBuilder(builder: (ctx,setLocal){
-        Widget step(IconData icon,String title,String sub,bool done,String btn,VoidCallback onTap)=>ListTile(
+        Widget step(IconData icon,String title,String sub,bool done,String btn,Future<void> Function() onTap)=>ListTile(
           leading: CircleAvatar(backgroundColor: done?teal.withValues(alpha:.12):const Color(0xFFFFF1F2), child: Icon(done?Icons.check:icon,color:done?teal:const Color(0xFFF43F5E))),
           title:Text(title,style:const TextStyle(fontWeight:FontWeight.w700,color:ink)), subtitle:Text(sub),
-          trailing: done?null:FilledButton(style:FilledButton.styleFrom(backgroundColor:teal),onPressed:() async {onTap(); await Future.delayed(const Duration(milliseconds:600)); await _refreshSetup(startOverlayIfAllowed:true); setLocal((){});},child:Text(btn)));
+          trailing: done?null:FilledButton(style:FilledButton.styleFrom(backgroundColor:teal),onPressed:() async {await onTap(); await Future.delayed(const Duration(milliseconds:600)); await _refreshSetup(startOverlayIfAllowed:true); setLocal((){});},child:Text(btn)));
         return SafeArea(child: Padding(padding:const EdgeInsets.fromLTRB(20,18,20,20),child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
           const Text('Set up Fake GPS',style:TextStyle(fontSize:22,fontWeight:FontWeight.w800,color:ink)),
           const SizedBox(height:4), const Text('One time only. Then pick a place and tap Start.',style:TextStyle(color:muted)),
@@ -267,6 +281,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           step(Icons.location_on_outlined,'Location permission',hasLocPerm?'Allowed':'Needed to show your real location',hasLocPerm,'Allow',() async {await channel.invokeMethod('requestLaunchPermissions'); _startRealPolling();}),
           step(Icons.developer_mode,'Mock location app',mockSelected?'Fake GPS selected':'Developer options → Select mock location app → Fake GPS',mockSelected,'Open',()=>_call('openDevOptions')),
           step(Icons.bubble_chart_outlined,'Floating button',canOverlay?'Allowed over other apps':'Allow display over other apps',canOverlay,'Allow',() async {setState(()=>floating=true);_save();await _call('overlay',{'on':true,'request':true});}),
+          step(Icons.battery_saver_outlined,'Battery: no restrictions',batteryExempt?'Mock will not be killed in background':'Without this, the phone may kill mock location silently',batteryExempt,'Allow',() async {await _call('requestBatteryExempt');}),
           const SizedBox(height:12),
           FilledButton(style:FilledButton.styleFrom(backgroundColor:teal,padding:const EdgeInsets.symmetric(vertical:14)),onPressed:()=>Navigator.pop(ctx),child:const Text('Done')),
         ])));
@@ -295,7 +310,36 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           } catch (_) {}
         }
         saved = parsed;
-      } catch (_) {}
+      } catch (_) {
+        // Corrupt saved list: recover from the auto-backup copy
+        // instead of silently resetting to presets (which the
+        // _save below would then make permanent).
+        try {
+          final backup = p.getString('backupJson');
+          if (backup != null) {
+            final decoded = jsonDecode(backup);
+            final list = decoded is Map ? decoded['saved'] : null;
+            if (list is List) {
+              final recovered = <Place>[];
+              for (final e in list) {
+                try {
+                  final place =
+                      Place.fromJson(e as Map<String, dynamic>);
+                  if (place.lat.isFinite &&
+                      place.lng.isFinite &&
+                      place.lat >= -90 &&
+                      place.lat <= 90 &&
+                      place.lng >= -180 &&
+                      place.lng <= 180) {
+                    recovered.add(place);
+                  }
+                } catch (_) {}
+              }
+              if (recovered.isNotEmpty) saved = recovered;
+            }
+          }
+        } catch (_) {}
+      }
     }
     intervalSec = (p.getInt('intervalSec') ?? 1).clamp(1, 60);
     accuracy = (p.getDouble('accuracy') ?? 3).clamp(1, 100).toDouble();
@@ -323,6 +367,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       running = r?['running'] as bool? ??
           await channel.invokeMethod<bool>('isRunning') ??
           false;
+      prefsRunning = r?['prefsRunning'] as bool? ?? false;
       final startedMs = (r?['startedAtMs'] as num?)?.toInt() ?? 0;
       if (running && startedMs > 0) {
         startedAt = DateTime.fromMillisecondsSinceEpoch(startedMs);
@@ -341,7 +386,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (keepAwake) _call('keepAwake', {'on': true});
     await _refreshSetup(startOverlayIfAllowed: true);
     await _launchPermissions();
-    if (startOnLaunch && !running) _start();
+    if (!running && prefsRunning && mockSelected && hasLocPerm) {
+      // Prefs say mock was running but the service is dead:
+      // the system killed it (HyperOS does this). Revive it
+      // on launch instead of leaving location silently real.
+      // Stop always clears prefs, so this cannot resurrect a
+      // mock the user deliberately turned off.
+      _start();
+    } else if (startOnLaunch && !running) {
+      _start();
+    }
   }
 
   Future<void> _save() async {
@@ -398,6 +452,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   Future<void> _start() async {
     _lastLocalAt = DateTime.now();
+    final gen = ++_startGen;
+    final wasRunning = running;
     dynamic ok;
     try {
       ok = await channel.invokeMethod('start', {
@@ -434,11 +490,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       }
       return;
     }
-    if (ok == true) {
+    if (ok == true && gen == _startGen && mounted) {
       setState(() {
         running = true;
-        startedAt = DateTime.now();
-        elapsed = '00:00';
+        // Place/accuracy change while running must not reset
+        // the elapsed clock (the service keeps its start time).
+        if (!wasRunning) {
+          startedAt = DateTime.now();
+          elapsed = '00:00';
+        }
       });
       _ensureElapsedTimer();
     }
@@ -446,6 +506,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   Future<void> _stop() async {
     _lastLocalAt = DateTime.now();
+    _startGen++;
     await _call('stop');
     timer?.cancel();
     setState(() {
@@ -713,6 +774,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   ],
                 ),
               ),
+              const SizedBox(height: 6),
+              // OpenStreetMap tile licence requires attribution.
+              const Padding(
+                padding: EdgeInsets.only(left: 4),
+                child: Text('© OpenStreetMap contributors',
+                    style: TextStyle(
+                        color: muted,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w600)),
+              ),
                 ],
               ),
             ),
@@ -730,15 +801,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     final z = mapController.camera.zoom;
                     mapController.move(mapController.camera.center,
                         (z + 1).clamp(10, 18).toDouble());
-                  }),
+                  }, label: 'Zoom in'),
                   const SizedBox(height: 8),
                   _roundBtn(Icons.remove, () {
                     final z = mapController.camera.zoom;
                     mapController.move(mapController.camera.center,
                         (z - 1).clamp(10, 18).toDouble());
-                  }),
+                  }, label: 'Zoom out'),
                   const SizedBox(height: 8),
-                  _roundBtn(Icons.my_location, () { final t=running?selected.point:(realPoint??selected.point); mapController.move(t,15); if(realPoint==null) _launchPermissions(); }),
+                  _roundBtn(Icons.my_location, () { final t=running?selected.point:(realPoint??selected.point); mapController.move(t,15); if(realPoint==null) _launchPermissions(); }, label: 'My location'),
                 ],
               ),
             ),
@@ -989,17 +1060,21 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
   }
 
-  Widget _roundBtn(IconData icon, VoidCallback onTap) {
-    return Material(
-      color: Colors.white,
-      shape: const CircleBorder(),
-      elevation: 3,
-      child: InkWell(
-        customBorder: const CircleBorder(),
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.all(10),
-          child: Icon(icon, color: ink, size: 22),
+  Widget _roundBtn(IconData icon, VoidCallback onTap, {String? label}) {
+    return Semantics(
+      button: true,
+      label: label,
+      child: Material(
+        color: Colors.white,
+        shape: const CircleBorder(),
+        elevation: 3,
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.all(10),
+            child: Icon(icon, color: ink, size: 22),
+          ),
         ),
       ),
     );
@@ -1226,7 +1301,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 if (latText.contains(',')) { final parts=latText.split(','); if(parts.length>=2){latText=parts[0].trim(); if(lngText.isEmpty) lngText=parts[1].trim();} }
                 final lat = double.tryParse(latText);
                 final lng = double.tryParse(lngText);
-                if (lat == null || lng == null) {
+                // tryParse('NaN') succeeds and NaN passes every
+                // range comparison: check finite explicitly.
+                if (lat == null || lng == null ||
+                    !lat.isFinite || !lng.isFinite) {
                   setLocal(() => error = 'Number ঠিক করে দাও');
                   return;
                 }
@@ -1366,6 +1444,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       ];
     });
     _save();
+    // Running mock keeps the old name in its notification and
+    // native prefs until restarted at the same place.
+    if (running) _start();
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Saved: $saveName')));
@@ -1457,6 +1538,23 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   setState(() => floating = true);
                   _save();
                   await _call('overlay', {'on': true, 'request': true});
+                  await _refreshSetup(startOverlayIfAllowed: true);
+                },
+                child: const Text('Allow'),
+              ),
+            ),
+            ListTile(
+              leading: Icon(
+                  batteryExempt ? Icons.check_circle : Icons.error_outline,
+                  color: batteryExempt ? teal : const Color(0xFFF43F5E)),
+              title: const Text('Battery: no restrictions'),
+              subtitle: Text(batteryExempt
+                  ? 'Mock will not be killed in background'
+                  : 'Phone may kill mock location silently'),
+              trailing: FilledButton(
+                style: FilledButton.styleFrom(backgroundColor: teal),
+                onPressed: () async {
+                  await _call('requestBatteryExempt');
                   await _refreshSetup(startOverlayIfAllowed: true);
                 },
                 child: const Text('Allow'),
@@ -1659,6 +1757,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       final deduped = list
           .where((e) => seen.add('${e.lat},${e.lng}'))
           .toList();
+      if (deduped.isEmpty) {
+        // Valid JSON but no places: never wipe the saved list.
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('Backup file has no places')));
+        }
+        return;
+      }
       setState(() {
         saved = deduped;
         intervalSec = ((j['intervalSec'] as num?)?.toInt() ?? intervalSec)

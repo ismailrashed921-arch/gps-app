@@ -12,6 +12,9 @@
         tools:ignore="MockLocation,ProtectedPermissions"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
+    <!-- Lets the user exempt the mock service from battery saver
+         (HyperOS otherwise kills it silently mid-work) -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
 
     <application
         android:label="Fake GPS"

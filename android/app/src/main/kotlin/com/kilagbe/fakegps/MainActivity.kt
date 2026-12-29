@@ -30,6 +30,12 @@ class MainActivity : FlutterActivity() {
     private var pendingExportContent: String? = null
     private var pendingImportResult: MethodChannel.Result? = null
     private var pendingPermissionResult: MethodChannel.Result? = null
+    // A Start tap that was blocked by permission / mock-app
+    // selection: apply it automatically once the user grants /
+    // selects and comes back, instead of silently staying OFF
+    // until they fiddle and tap Start again.
+    private var pendingStart: Intent? = null
+    private var pendingStartAtMs = 0L
     @Volatile private var latestReal: Location? = null
     private var realListener: LocationListener? = null
 
@@ -45,19 +51,6 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "start" -> {
-                        if (!hasLocationPermission()) {
-                            requestPermissions()
-                            result.error("PERMISSION", "Location permission needed", null)
-                            return@setMethodCallHandler
-                        }
-                        if (!isMockAppSelected()) {
-                            result.error(
-                                "MOCK_NOT_SELECTED",
-                                "Developer options > Select mock location app > Fake GPS",
-                                null
-                            )
-                            return@setMethodCallHandler
-                        }
                         val intent = Intent(this, MockLocationService::class.java).apply {
                             action = MockLocationService.ACTION_START
                             putExtra("lat", call.argument<Double>("lat") ?: 0.0)
@@ -66,12 +59,42 @@ class MainActivity : FlutterActivity() {
                             putExtra("intervalMs", (call.argument<Int>("intervalMs") ?: 1000).toLong())
                             putExtra("accuracy", (call.argument<Double>("accuracy") ?: 3.0).toFloat())
                         }
+                        if (!hasLocationPermission()) {
+                            pendingStart = intent
+                            pendingStartAtMs = System.currentTimeMillis()
+                            requestPermissions()
+                            result.error("PERMISSION", "Location permission needed", null)
+                            return@setMethodCallHandler
+                        }
+                        if (!isMockAppSelected()) {
+                            pendingStart = intent
+                            pendingStartAtMs = System.currentTimeMillis()
+                            result.error(
+                                "MOCK_NOT_SELECTED",
+                                "Developer options > Select mock location app > Fake GPS",
+                                null
+                            )
+                            return@setMethodCallHandler
+                        }
+                        pendingStart = null
                         getSharedPreferences("fakegps", MODE_PRIVATE).edit()
                             .putBoolean("running", true).apply()
-                        ContextCompat.startForegroundService(this, intent)
-                        result.success(true)
+                        try {
+                            ContextCompat.startForegroundService(this, intent)
+                            result.success(true)
+                        } catch (_: Throwable) {
+                            getSharedPreferences("fakegps", MODE_PRIVATE).edit()
+                                .putBoolean("running", MockLocationService.isRunning)
+                                .apply()
+                            result.error(
+                                "START_FAILED",
+                                "Could not start mock location",
+                                null
+                            )
+                        }
                     }
                     "stop" -> {
+                        pendingStart = null
                         getSharedPreferences("fakegps", MODE_PRIVATE).edit()
                             .putBoolean("running", false).apply()
                         val intent = Intent(this, MockLocationService::class.java).apply {
@@ -86,17 +109,36 @@ class MainActivity : FlutterActivity() {
                     "syncNative" -> {
                         val sLat = call.argument<Double>("lat") ?: 0.0
                         val sLng = call.argument<Double>("lng") ?: 0.0
-                        getSharedPreferences("fakegps", MODE_PRIVATE).edit()
+                        val prefs = getSharedPreferences("fakegps", MODE_PRIVATE)
+                        val editor = prefs.edit()
                             .putString("savedJson", call.argument<String>("savedJson"))
-                            .putString("name", call.argument<String>("name"))
-                            .putString("area", call.argument<String>("area"))
-                            .putFloat("lat", sLat.toFloat())
-                            .putFloat("lng", sLng.toFloat())
-                            .putString("latStr", sLat.toString())
-                            .putString("lngStr", sLng.toString())
                             .putLong("intervalMs", (call.argument<Int>("intervalMs") ?: 1000).toLong())
                             .putFloat("accuracy", (call.argument<Double>("accuracy") ?: 3.0).toFloat())
-                            .apply()
+                        // While mock is running the service is the
+                        // source of truth for the place. A stale
+                        // UI save (settings toggle before the 1s
+                        // sync caught a floating-button change)
+                        // must not overwrite the running place —
+                        // a sticky restart would restore the old
+                        // place. Same coordinates may still update
+                        // the name (Save pin while running).
+                        val runLat = prefs.getString("latStr", null)
+                            ?.toDoubleOrNull()
+                        val runLng = prefs.getString("lngStr", null)
+                            ?.toDoubleOrNull()
+                        val samePlace = runLat != null && runLng != null &&
+                            kotlin.math.abs(sLat - runLat) < 0.00001 &&
+                            kotlin.math.abs(sLng - runLng) < 0.00001
+                        if (!MockLocationService.isRunning || samePlace) {
+                            editor
+                                .putString("name", call.argument<String>("name"))
+                                .putString("area", call.argument<String>("area"))
+                                .putFloat("lat", sLat.toFloat())
+                                .putFloat("lng", sLng.toFloat())
+                                .putString("latStr", sLat.toString())
+                                .putString("lngStr", sLng.toString())
+                        }
+                        editor.apply()
                         result.success(true)
                     }
                     "getNativeSelected" -> {
@@ -112,6 +154,11 @@ class MainActivity : FlutterActivity() {
                                     ?.toDoubleOrNull()
                                     ?: p.getFloat("lng", 0f).toDouble()),
                                 "running" to MockLocationService.isRunning,
+                                // Prefs say running but the service
+                                // is dead = system killed it
+                                // (HyperOS). The UI revives it on
+                                // launch instead of showing OFF.
+                                "prefsRunning" to p.getBoolean("running", false),
                                 "startedAtMs" to MockLocationService.startedAtMs
                             )
                         )
@@ -128,7 +175,12 @@ class MainActivity : FlutterActivity() {
                         }
                         if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) needed.add(Manifest.permission.POST_NOTIFICATIONS)
                         if (needed.isEmpty()) result.success(true)
-                        else if (permissionPermanentlyDenied()) {
+                        else if (pendingPermissionResult != null) {
+                            // A permission dialog is already in
+                            // flight: do not overwrite its result
+                            // (the first Dart future would hang).
+                            result.success(hasLocationPermission())
+                        } else if (permissionPermanentlyDenied()) {
                             // "Don't ask again": the system dialog
                             // will never show; Allow used to loop
                             // doing nothing. Open app settings.
@@ -154,6 +206,31 @@ class MainActivity : FlutterActivity() {
                     "stopRealLocation" -> { stopRealLocation(); result.success(true) }
                     "canOverlay" -> result.success(Settings.canDrawOverlays(this))
                     "mockAppSelected" -> result.success(isMockAppSelected())
+                    "batteryExempt" -> result.success(isBatteryExempt())
+                    "requestBatteryExempt" -> {
+                        // HyperOS battery saver kills the mock
+                        // service in the background; the exemption
+                        // is the difference between location
+                        // holding and silently dying mid-work.
+                        try {
+                            startActivity(
+                                Intent(
+                                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                    Uri.parse("package:$packageName")
+                                )
+                            )
+                            result.success(true)
+                        } catch (_: Throwable) {
+                            try {
+                                startActivity(
+                                    Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                )
+                                result.success(true)
+                            } catch (_: Throwable) {
+                                result.success(false)
+                            }
+                        }
+                    }
                     "openDevOptions" -> {
                         try {
                             startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
@@ -184,10 +261,14 @@ class MainActivity : FlutterActivity() {
                                 }
                                 result.success(false)
                             } else {
-                                ContextCompat.startForegroundService(
-                                    this, Intent(this, FloatingBubbleService::class.java)
-                                )
-                                result.success(true)
+                                try {
+                                    ContextCompat.startForegroundService(
+                                        this, Intent(this, FloatingBubbleService::class.java)
+                                    )
+                                    result.success(true)
+                                } catch (_: Throwable) {
+                                    result.success(false)
+                                }
                             }
                         } else {
                             stopService(Intent(this, FloatingBubbleService::class.java))
@@ -391,13 +472,49 @@ class MainActivity : FlutterActivity() {
         try { realListener?.let { (getSystemService(Context.LOCATION_SERVICE) as LocationManager).removeUpdates(it) } } catch (_: Throwable) {}
         realListener = null
     }
+    override fun onResume() {
+        super.onResume()
+        // Returning from Developer options / app settings after
+        // a blocked Start tap: apply it now.
+        tryPendingStart()
+    }
+
+    private fun tryPendingStart() {
+        val intent = pendingStart ?: return
+        if (System.currentTimeMillis() - pendingStartAtMs > 10 * 60_000L) {
+            pendingStart = null
+            return
+        }
+        if (!hasLocationPermission() || !isMockAppSelected()) return
+        pendingStart = null
+        getSharedPreferences("fakegps", MODE_PRIVATE).edit()
+            .putBoolean("running", true).apply()
+        try {
+            ContextCompat.startForegroundService(this, intent)
+        } catch (_: Throwable) {
+            getSharedPreferences("fakegps", MODE_PRIVATE).edit()
+                .putBoolean("running", MockLocationService.isRunning)
+                .apply()
+        }
+    }
+
+    private fun isBatteryExempt(): Boolean {
+        return try {
+            val pm = getSystemService(Context.POWER_SERVICE)
+                as android.os.PowerManager
+            pm.isIgnoringBatteryOptimizations(packageName)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == 42) { pendingPermissionResult?.success(hasLocationPermission()); pendingPermissionResult = null; if (hasLocationPermission()) startRealLocation() }
+        if (requestCode == 42) { pendingPermissionResult?.success(hasLocationPermission()); pendingPermissionResult = null; if (hasLocationPermission()) { startRealLocation(); tryPendingStart() } }
     }
     override fun onDestroy() { stopRealLocation(); super.onDestroy() }
     private fun isMockAppSelected(): Boolean {
-        return try {
+        try {
             val ops = getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
             val mode = if (Build.VERSION.SDK_INT >= 29) {
                 ops.unsafeCheckOpNoThrow(
@@ -409,7 +526,31 @@ class MainActivity : FlutterActivity() {
                     AppOpsManager.OPSTR_MOCK_LOCATION, Process.myUid(), packageName
                 )
             }
-            mode == AppOpsManager.MODE_ALLOWED
+            if (mode == AppOpsManager.MODE_ALLOWED) return true
+        } catch (_: Throwable) { }
+        // AppOps can false-negative on some ROMs, which would
+        // block Start forever even though Fake GPS is selected.
+        // Ground truth: a dummy test provider can only be added
+        // by the selected mock app. It touches no real provider.
+        return try {
+            val lm = getSystemService(Context.LOCATION_SERVICE) as LocationManager
+            val probe = "fakegps_probe"
+            try { lm.removeTestProvider(probe) } catch (_: Throwable) { }
+            if (Build.VERSION.SDK_INT >= 31) {
+                lm.addTestProvider(
+                    probe,
+                    false, false, false, false, true, true, true,
+                    android.location.provider.ProviderProperties.POWER_USAGE_LOW,
+                    android.location.provider.ProviderProperties.ACCURACY_FINE
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                lm.addTestProvider(
+                    probe, false, false, false, false, true, true, true, 1, 5
+                )
+            }
+            try { lm.removeTestProvider(probe) } catch (_: Throwable) { }
+            true
         } catch (_: Throwable) {
             false
         }

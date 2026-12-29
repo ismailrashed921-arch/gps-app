@@ -94,6 +94,9 @@ class FloatingBubbleService : Service() {
         super.onConfigurationChanged(newConfig)
         val r = root ?: return
         val p = containerParams ?: return
+        // Rotation changes the menu height cap too: rebuild the
+        // list so it still fits the new screen shape.
+        if (menu?.visibility == View.VISIBLE) refreshMenu()
         clampToScreen(p, r)
         try { windowManager?.updateViewLayout(r, p) } catch (_: Throwable) { }
     }
@@ -108,8 +111,12 @@ class FloatingBubbleService : Service() {
     override fun onCreate() {
         super.onCreate()
         // Foreground service so Android does not kill the bubble
-        // while another app is in front.
-        startForegroundCompat()
+        // while another app is in front. Guarded: never crash
+        // the process if the system refuses the FGS start.
+        if (!startForegroundCompat()) {
+            stopSelf()
+            return
+        }
         if (!Settings.canDrawOverlays(this)) {
             stopSelf()
             return
@@ -120,6 +127,7 @@ class FloatingBubbleService : Service() {
 
         val bubble = TextView(this).apply {
             text = "◎"
+            contentDescription = "Fake GPS floating button"
             textSize = 20f
             gravity = Gravity.CENTER
             setTextColor(0xFFFFFFFF.toInt())
@@ -262,7 +270,15 @@ class FloatingBubbleService : Service() {
                         (abs(dx) > touchSlop || abs(dy) > touchSlop)
                     ) {
                         dragging = true
-                        if (menu?.visibility == View.VISIBLE) closeMenu()
+                        if (menu?.visibility == View.VISIBLE) {
+                            closeMenu()
+                            // closeMenu shifts params.y to keep
+                            // the bubble still; rebase the drag
+                            // origin or the bubble jumps by the
+                            // menu height on the next MOVE.
+                            startX = params.x - dx.toInt()
+                            startY = params.y - dy.toInt()
+                        }
                     }
                     if (dragging) {
                         params.x = startX + dx.toInt()
@@ -402,6 +418,7 @@ class FloatingBubbleService : Service() {
             for (i in 0 until arr.length()) {
                 val place = arr.getJSONObject(i)
                 val name = place.optString("name", "Saved place")
+                    .ifBlank { "Saved place" }
                 val area = place.optString("area", "")
                 val lat = place.optDouble("lat")
                 val lng = place.optDouble("lng")
@@ -468,7 +485,7 @@ class FloatingBubbleService : Service() {
             )
     }
 
-    private fun startMock() {
+    private fun startMock(): Boolean {
         val p = prefs()
         val intent = Intent(this, MockLocationService::class.java).apply {
             action = MockLocationService.ACTION_START
@@ -486,12 +503,14 @@ class FloatingBubbleService : Service() {
             putExtra("intervalMs", p.getLong("intervalMs", 1000L))
             putExtra("accuracy", p.getFloat("accuracy", 3f))
         }
-        try {
+        return try {
             ContextCompat.startForegroundService(this, intent)
+            true
         } catch (_: Throwable) {
             Toast.makeText(
                 this, "Open Fake GPS and tap Start", Toast.LENGTH_LONG
             ).show()
+            false
         }
     }
 
@@ -513,7 +532,12 @@ class FloatingBubbleService : Service() {
             .putString("lngStr", lng.toString())
             .putBoolean("running", true)
             .apply()
-        startMock()
+        if (!startMock() && !MockLocationService.isRunning) {
+            // Service never started: do not leave prefs claiming
+            // running (app launch would revive a mock the user
+            // never actually got).
+            prefs().edit().putBoolean("running", false).apply()
+        }
         Toast.makeText(this, name, Toast.LENGTH_SHORT).show()
         closeMenu()
     }
@@ -534,7 +558,7 @@ class FloatingBubbleService : Service() {
         closeMenu()
     }
 
-    private fun startForegroundCompat() {
+    private fun startForegroundCompat(): Boolean {
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
             NotificationChannel("floating", "Floating button", NotificationManager.IMPORTANCE_LOW)
@@ -550,10 +574,15 @@ class FloatingBubbleService : Service() {
             .setContentIntent(open)
             .setOngoing(true)
             .build()
-        if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(1002, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-        } else {
-            startForeground(1002, notification)
+        return try {
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(1002, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            } else {
+                startForeground(1002, notification)
+            }
+            true
+        } catch (_: Throwable) {
+            false
         }
     }
 

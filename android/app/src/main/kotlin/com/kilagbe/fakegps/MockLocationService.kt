@@ -60,6 +60,11 @@ class MockLocationService : Service() {
     private var fusedClient: FusedLocationProviderClient? = null
     @Volatile private var fusedMockOn = false
     @Volatile private var fusedSetupInFlight = false
+    // Bumped on every stop: a setMockMode(true) that completes
+    // AFTER Stop must turn mock mode back off, otherwise Fused
+    // keeps serving the mock place after the user pressed Stop.
+    private var fusedGeneration = 0
+    private var foregroundFailed = false
     private var tickCount = 0L
     private var wakeLock: PowerManager.WakeLock? = null
     private val providers = listOf(
@@ -77,6 +82,9 @@ class MockLocationService : Service() {
             // few seconds until it is really on — most apps read
             // Fused, so without this the mock looks "not working".
             if (!fusedMockOn && tickCount % 3L == 0L) setupFused()
+            // Wake lock is taken with a timeout (never forever);
+            // renew it here so long sessions stay fresh.
+            if (wakeLock?.isHeld != true) acquireWakeLock()
             pushLocation()
             handler.postDelayed(this, intervalMs)
         }
@@ -89,13 +97,24 @@ class MockLocationService : Service() {
         createChannel()
         // Foreground immediately: Android kills background-started
         // services that do not call startForeground in time.
-        startForegroundCompat(buildNotification("Starting…"))
+        // Guarded: a sticky restart after the user revoked the
+        // location permission makes startForeground(location)
+        // throw on Android 14+ — crash-looping helps nobody.
+        if (!startForegroundCompat(buildNotification("Starting…"))) {
+            foregroundFailed = true
+            stopSelf()
+            return
+        }
         fusedClient = try {
             LocationServices.getFusedLocationProviderClient(this)
         } catch (_: Throwable) { null }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (foregroundFailed) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         when (intent?.action) {
             ACTION_STOP -> {
                 stopMocking()
@@ -238,15 +257,20 @@ class MockLocationService : Service() {
 
     private fun setupProviders(): Boolean {
         val lm = getSystemService(Context.LOCATION_SERVICE) as LocationManager
-        var ok = true
+        // One working provider (GPS or Network) plus Fused is
+        // enough to run. Before, a single provider failure
+        // killed the whole mock even though the other provider
+        // and Fused would have carried it. When the mock app is
+        // not selected, every provider fails — that still stops.
+        var anyMain = false
         for (provider in providers) {
-            if (!ensureProvider(lm, provider)) {
-                // Passive may be unavailable on some devices;
-                // GPS/Network matter.
-                if (provider != LocationManager.PASSIVE_PROVIDER) ok = false
+            if (ensureProvider(lm, provider) &&
+                provider != LocationManager.PASSIVE_PROVIDER
+            ) {
+                anyMain = true
             }
         }
-        return ok
+        return anyMain
     }
 
     private fun setupFused() {
@@ -258,22 +282,30 @@ class MockLocationService : Service() {
             fusedClient
         } ?: return
         fusedSetupInFlight = true
+        val generation = fusedGeneration
         try {
             client.setMockMode(true)
                 .addOnSuccessListener {
                     fusedSetupInFlight = false
+                    if (generation != fusedGeneration || !isRunning) {
+                        // Stop was pressed while this was in
+                        // flight: mock mode just turned ON after
+                        // Stop. Turn it straight back off or
+                        // Fused keeps serving the mock place.
+                        fusedMockOn = false
+                        try { client.setMockMode(false) } catch (_: Throwable) { }
+                        return@addOnSuccessListener
+                    }
                     fusedMockOn = true
                     // Push immediately so Fused readers see the
                     // place without waiting for the next tick.
-                    if (isRunning) {
-                        try {
-                            client.setMockLocation(buildLocation("fused"))
-                        } catch (_: Throwable) { }
-                    }
+                    try {
+                        client.setMockLocation(buildLocation("fused"))
+                    } catch (_: Throwable) { }
                 }
                 .addOnFailureListener {
                     fusedSetupInFlight = false
-                    fusedMockOn = false
+                    if (generation == fusedGeneration) fusedMockOn = false
                     // Tick loop retries — no silent permanent off.
                 }
         } catch (_: Throwable) {
@@ -303,6 +335,15 @@ class MockLocationService : Service() {
     }
 
     private fun pushLocation() {
+        // Never push when stopped or with invalid coordinates:
+        // a place change to corrupt data mutates lat/lng before
+        // validation, and a queued tick must not push it.
+        if (!isRunning) return
+        if (!lat.isFinite() || !lng.isFinite() ||
+            lat < -90.0 || lat > 90.0 ||
+            lng < -180.0 || lng > 180.0 ||
+            (lat == 0.0 && lng == 0.0)
+        ) return
         val lm = getSystemService(Context.LOCATION_SERVICE) as LocationManager
         for (provider in providers) {
             if (provider !in addedProviders) continue
@@ -338,7 +379,9 @@ class MockLocationService : Service() {
                 PowerManager.PARTIAL_WAKE_LOCK, "FakeGPS:MockLocation"
             ).apply {
                 setReferenceCounted(false)
-                acquire()
+                // Timeout, never forever: if stopMocking is ever
+                // missed the lock still dies; the tick renews it.
+                acquire(6 * 60 * 60 * 1000L)
             }
         } catch (_: Throwable) { }
     }
@@ -353,6 +396,9 @@ class MockLocationService : Service() {
     private fun stopMocking() {
         handler.removeCallbacks(tick)
         isRunning = false
+        // Invalidate any in-flight setMockMode(true): its
+        // success listener will turn mock mode back off.
+        fusedGeneration++
         startedAtMs = 0L
         releaseWakeLock()
         try {
@@ -367,10 +413,11 @@ class MockLocationService : Service() {
             try { lm.removeTestProvider(provider) } catch (_: Throwable) { }
         }
         addedProviders.clear()
-        if (fusedMockOn) {
-            try { fusedClient?.setMockMode(false) } catch (_: Throwable) { }
-            fusedMockOn = false
-        }
+        // Always ask Fused to leave mock mode, even if our flag
+        // says off (a failed push clears the flag while mock
+        // mode itself may still be on).
+        try { fusedClient?.setMockMode(false) } catch (_: Throwable) { }
+        fusedMockOn = false
         // Return-to-real was slow: Fused kept serving the cached
         // mock fix. Ask for one fresh real fix right away so the
         // cache flips back to the true place within seconds.
@@ -413,11 +460,16 @@ class MockLocationService : Service() {
             .build()
     }
 
-    private fun startForegroundCompat(notification: Notification) {
-        if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
-        } else {
-            startForeground(NOTIF_ID, notification)
+    private fun startForegroundCompat(notification: Notification): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
+            } else {
+                startForeground(NOTIF_ID, notification)
+            }
+            true
+        } catch (_: Throwable) {
+            false
         }
     }
 }
