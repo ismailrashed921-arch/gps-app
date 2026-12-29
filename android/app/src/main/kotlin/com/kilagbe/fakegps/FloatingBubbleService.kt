@@ -303,7 +303,16 @@ class FloatingBubbleService : Service() {
         }
 
         root = container
-        windowManager?.addView(container, params)
+        try {
+            windowManager?.addView(container, params)
+        } catch (_: Throwable) {
+            // Overlay revoked between the permission check and
+            // here: addView throws BadTokenException, which
+            // would crash the whole process — mock service
+            // included. Stop cleanly instead.
+            root = null
+            stopSelf()
+        }
     }
 
     /** Open menu with a full-screen transparent scrim behind it:
@@ -422,6 +431,10 @@ class FloatingBubbleService : Service() {
                 val area = place.optString("area", "")
                 val lat = place.optDouble("lat")
                 val lng = place.optDouble("lng")
+                if (!lat.isFinite() || !lng.isFinite() ||
+                    lat < -90.0 || lat > 90.0 ||
+                    lng < -180.0 || lng > 180.0
+                ) continue
                 val active = MockLocationService.isRunning &&
                     name == currentName &&
                     kotlin.math.abs(lat - currentLat) < 0.00001 &&
@@ -473,15 +486,22 @@ class FloatingBubbleService : Service() {
         }
         // Cap list height (~6 rows, never more than 45% of the
         // screen so the menu fits small/landscape displays) and
-        // scroll the rest.
+        // scroll the rest. Cap applies at ANY count: 6 rows on a
+        // landscape phone already overflowed and pushed the
+        // Turn OFF button off-screen.
         val maxH = minOf(
             (6 * 47 * density).toInt(),
             (resources.displayMetrics.heightPixels * 0.45).toInt()
         )
+        val contentH = if (count == 0) {
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        } else {
+            minOf((count * 47 * density).toInt(), maxH)
+        }
         (box.parent as? ScrollView)?.layoutParams =
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                if (count > 6) maxH else LinearLayout.LayoutParams.WRAP_CONTENT
+                contentH
             )
     }
 

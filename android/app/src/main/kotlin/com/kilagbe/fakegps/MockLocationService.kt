@@ -175,7 +175,13 @@ class MockLocationService : Service() {
                 }
                 setupFused()
                 if (!isRunning && startedAtMs == 0L) {
-                    startedAtMs = System.currentTimeMillis()
+                    // Revived after a system kill (bubble/app
+                    // start with intent): keep the original
+                    // start time if prefs say it was running.
+                    val savedStart = prefs.getLong("startedAtMs", 0L)
+                    startedAtMs = if (prefs.getBoolean("running", false) &&
+                        savedStart > 0L
+                    ) savedStart else System.currentTimeMillis()
                 }
                 isRunning = true
                 // Authoritative state: app UI syncs from these prefs
@@ -416,16 +422,25 @@ class MockLocationService : Service() {
         // Always ask Fused to leave mock mode, even if our flag
         // says off (a failed push clears the flag while mock
         // mode itself may still be on).
-        try { fusedClient?.setMockMode(false) } catch (_: Throwable) { }
         fusedMockOn = false
         // Return-to-real was slow: Fused kept serving the cached
         // mock fix. Ask for one fresh real fix right away so the
         // cache flips back to the true place within seconds.
+        // Chained AFTER setMockMode(false) completes: asking
+        // while mock mode is still on returns the mock fix and
+        // the cache stays wrong.
         try {
-            fusedClient?.getCurrentLocation(
-                com.google.android.gms.location.Priority.PRIORITY_HIGH_ACCURACY,
-                null
-            )
+            val client = fusedClient
+            if (client != null) {
+                client.setMockMode(false).addOnCompleteListener {
+                    try {
+                        client.getCurrentLocation(
+                            com.google.android.gms.location.Priority.PRIORITY_HIGH_ACCURACY,
+                            null
+                        )
+                    } catch (_: Throwable) { }
+                }
+            }
         } catch (_: Throwable) { }
     }
 

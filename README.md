@@ -2,8 +2,8 @@
 
 Clean, professional mock-location app (Flutter, rebuilt from scratch).
 
-- Map (OpenStreetMap, no API key), tap to pick a place
-- Saved places, location backup export/import (Settings)
+- Map (OpenStreetMap, no API key), pin always visible; long-press map to move pin, Save saves that pin location
+- Saved places, location backup export/import as a phone file via the system file picker (Settings > Backup: Save file / Choose file, no copy-paste)
 - Floating button (in-app menu + overlay bubble)
 - Mock engine: GPS + Network + Passive test providers and
   Google Fused mock mode, foreground service

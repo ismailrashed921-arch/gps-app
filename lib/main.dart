@@ -117,6 +117,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     timer?.cancel();
     realTimer?.cancel();
     syncTimer?.cancel();
+    mapController.dispose();
     super.dispose();
   }
 
@@ -165,7 +166,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       final lng = (r['lng'] as num?)?.toDouble();
       final startedMs = (r['startedAtMs'] as num?)?.toInt() ?? 0;
       var changed = false;
-      if (name != null && lat != null && lng != null && lat != 0 &&
+      if (name != null && lat != null && lng != null &&
+          lat.isFinite && lng.isFinite &&
+          lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180 &&
+          !(lat == 0 && lng == 0) &&
           (name != selected.name ||
               (lat - selected.lat).abs() > 0.00001 ||
               (lng - selected.lng).abs() > 0.00001)) {
@@ -350,7 +354,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final name = p.getString('selectedName');
     final lat = p.getDouble('selectedLat');
     final lng = p.getDouble('selectedLng');
-    if (name != null && lat != null && lng != null) {
+    if (name != null && lat != null && lng != null &&
+        lat.isFinite && lng.isFinite &&
+        lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180 &&
+        !(lat == 0 && lng == 0)) {
       selected = Place(name, p.getString('selectedArea') ?? '', lat, lng);
     }
     try {
@@ -361,7 +368,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       final nName = r?['name'] as String?;
       final nLat = (r?['lat'] as num?)?.toDouble();
       final nLng = (r?['lng'] as num?)?.toDouble();
-      if (nName != null && nLat != null && nLng != null && nLat != 0) {
+      if (nName != null && nLat != null && nLng != null &&
+          nLat.isFinite && nLng.isFinite &&
+          nLat >= -90 && nLat <= 90 && nLng >= -180 && nLng <= 180 &&
+          !(nLat == 0 && nLng == 0)) {
         selected = Place(nName, r?['area'] as String? ?? '', nLat, nLng);
       }
       running = r?['running'] as bool? ??
