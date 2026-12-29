@@ -119,19 +119,32 @@ class MockLocationService : Service() {
                         stopSelf()
                         return START_NOT_STICKY
                     }
-                    lat = prefs.getFloat("lat", 0f).toDouble()
-                    lng = prefs.getFloat("lng", 0f).toDouble()
+                    // String storage keeps full double precision;
+                    // float prefs shifted the place by ~1 m.
+                    lat = prefs.getString("latStr", null)?.toDoubleOrNull()
+                        ?: prefs.getFloat("lat", 0f).toDouble()
+                    lng = prefs.getString("lngStr", null)?.toDoubleOrNull()
+                        ?: prefs.getFloat("lng", 0f).toDouble()
                     placeName = prefs.getString("name", "") ?: ""
                     intervalMs = prefs.getLong("intervalMs", 1000L)
                     accuracyM = prefs.getFloat("accuracy", 3f)
                     startedAtMs = prefs.getLong("startedAtMs", 0L)
                 }
-                if (lat == 0.0 && lng == 0.0) {
-                    // No valid place: never push 0,0.
+                if (!lat.isFinite() || !lng.isFinite() ||
+                    lat < -90.0 || lat > 90.0 ||
+                    lng < -180.0 || lng > 180.0 ||
+                    (lat == 0.0 && lng == 0.0)
+                ) {
+                    // No valid place: never push 0,0 or NaN
+                    // (corrupt saved data used to push NaN every
+                    // second and fail silently forever).
                     stopSelf()
                     return START_NOT_STICKY
                 }
                 intervalMs = intervalMs.coerceIn(200L, 60_000L)
+                accuracyM = if (accuracyM.isFinite()) {
+                    accuracyM.coerceIn(1f, 100f)
+                } else 3f
                 if (!setupProviders()) {
                     Toast.makeText(
                         this,
@@ -152,6 +165,10 @@ class MockLocationService : Service() {
                     .putString("name", placeName)
                     .putFloat("lat", lat.toFloat())
                     .putFloat("lng", lng.toFloat())
+                    .putString("latStr", lat.toString())
+                    .putString("lngStr", lng.toString())
+                    .putLong("intervalMs", intervalMs)
+                    .putFloat("accuracy", accuracyM)
                     .putBoolean("running", true)
                     .putLong("startedAtMs", startedAtMs)
                     .apply()
@@ -169,6 +186,13 @@ class MockLocationService : Service() {
     override fun onDestroy() {
         stopMocking()
         super.onDestroy()
+    }
+
+    /** Android 15+ foreground-service time limits: stop cleanly
+     *  instead of being crashed by the system. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        stopMocking()
+        stopSelf()
     }
 
     /** Add a test provider only if it is not already working.
@@ -347,6 +371,15 @@ class MockLocationService : Service() {
             try { fusedClient?.setMockMode(false) } catch (_: Throwable) { }
             fusedMockOn = false
         }
+        // Return-to-real was slow: Fused kept serving the cached
+        // mock fix. Ask for one fresh real fix right away so the
+        // cache flips back to the true place within seconds.
+        try {
+            fusedClient?.getCurrentLocation(
+                com.google.android.gms.location.Priority.PRIORITY_HIGH_ACCURACY,
+                null
+            )
+        } catch (_: Throwable) { }
     }
 
     private fun createChannel() {
@@ -361,7 +394,11 @@ class MockLocationService : Service() {
             this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val stop = PendingIntent.getService(
+        // getForegroundService: a plain startService from the
+        // notification can be blocked as a background start on
+        // newer Android; onCreate calls startForeground, so the
+        // foreground-service contract is always satisfied.
+        val stop = PendingIntent.getForegroundService(
             this, 1,
             Intent(this, MockLocationService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE

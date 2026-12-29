@@ -77,17 +77,23 @@ class MainActivity : FlutterActivity() {
                         val intent = Intent(this, MockLocationService::class.java).apply {
                             action = MockLocationService.ACTION_STOP
                         }
-                        startService(intent)
+                        try {
+                            ContextCompat.startForegroundService(this, intent)
+                        } catch (_: Throwable) { }
                         result.success(true)
                     }
                     "isRunning" -> result.success(MockLocationService.isRunning)
                     "syncNative" -> {
+                        val sLat = call.argument<Double>("lat") ?: 0.0
+                        val sLng = call.argument<Double>("lng") ?: 0.0
                         getSharedPreferences("fakegps", MODE_PRIVATE).edit()
                             .putString("savedJson", call.argument<String>("savedJson"))
                             .putString("name", call.argument<String>("name"))
                             .putString("area", call.argument<String>("area"))
-                            .putFloat("lat", (call.argument<Double>("lat") ?: 0.0).toFloat())
-                            .putFloat("lng", (call.argument<Double>("lng") ?: 0.0).toFloat())
+                            .putFloat("lat", sLat.toFloat())
+                            .putFloat("lng", sLng.toFloat())
+                            .putString("latStr", sLat.toString())
+                            .putString("lngStr", sLng.toString())
                             .putLong("intervalMs", (call.argument<Int>("intervalMs") ?: 1000).toLong())
                             .putFloat("accuracy", (call.argument<Double>("accuracy") ?: 3.0).toFloat())
                             .apply()
@@ -99,8 +105,12 @@ class MainActivity : FlutterActivity() {
                             mapOf(
                                 "name" to p.getString("name", null),
                                 "area" to p.getString("area", null),
-                                "lat" to p.getFloat("lat", 0f).toDouble(),
-                                "lng" to p.getFloat("lng", 0f).toDouble(),
+                                "lat" to (p.getString("latStr", null)
+                                    ?.toDoubleOrNull()
+                                    ?: p.getFloat("lat", 0f).toDouble()),
+                                "lng" to (p.getString("lngStr", null)
+                                    ?.toDoubleOrNull()
+                                    ?: p.getFloat("lng", 0f).toDouble()),
                                 "running" to MockLocationService.isRunning,
                                 "startedAtMs" to MockLocationService.startedAtMs
                             )
@@ -109,11 +119,26 @@ class MainActivity : FlutterActivity() {
                     "hasLocationPermission" -> result.success(hasLocationPermission())
                     "requestLaunchPermissions" -> {
                         val needed = mutableListOf<String>()
-                        if (!hasLocationPermission()) needed.add(Manifest.permission.ACCESS_FINE_LOCATION)
-                        if (!hasLocationPermission()) needed.add(Manifest.permission.ACCESS_COARSE_LOCATION)
+                        // Only ask when neither fine nor coarse is
+                        // granted: an "Approximate" user must not
+                        // be nagged on every launch.
+                        if (!hasLocationPermission()) {
+                            needed.add(Manifest.permission.ACCESS_FINE_LOCATION)
+                            needed.add(Manifest.permission.ACCESS_COARSE_LOCATION)
+                        }
                         if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) needed.add(Manifest.permission.POST_NOTIFICATIONS)
                         if (needed.isEmpty()) result.success(true)
-                        else { pendingPermissionResult = result; ActivityCompat.requestPermissions(this, needed.toTypedArray(), 42) }
+                        else if (permissionPermanentlyDenied()) {
+                            // "Don't ask again": the system dialog
+                            // will never show; Allow used to loop
+                            // doing nothing. Open app settings.
+                            openAppSettings()
+                            result.success(hasLocationPermission())
+                        } else {
+                            markPermissionRequested()
+                            pendingPermissionResult = result
+                            ActivityCompat.requestPermissions(this, needed.toTypedArray(), 42)
+                        }
                     }
                     "startRealLocation" -> { startRealLocation(); result.success(latestReal?.let { locMap(it) }) }
                     "getRealLocation" -> {
@@ -134,7 +159,15 @@ class MainActivity : FlutterActivity() {
                             startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
                             result.success(true)
                         } catch (e: Exception) {
-                            result.error("DEV", e.message, null)
+                            // Developer options not enabled yet on
+                            // some ROMs: fall back to main Settings
+                            // (About phone > tap Build number).
+                            try {
+                                startActivity(Intent(Settings.ACTION_SETTINGS))
+                                result.success(true)
+                            } catch (e2: Exception) {
+                                result.error("DEV", e2.message, null)
+                            }
                         }
                     }
                     "overlay" -> {
@@ -322,8 +355,14 @@ class MainActivity : FlutterActivity() {
         } catch (_: Throwable) { null }
     }
     private fun startRealLocation() {
-        if (!hasLocationPermission() || realListener != null) { if (latestReal == null) latestReal = lastKnownReal(); return }
-        latestReal = lastKnownReal() ?: latestReal
+        if (!hasLocationPermission()) return
+        // Always refresh the cached fix (after mock stops the old
+        // pre-mock point is stale); only the listener is one-time.
+        lastKnownReal()?.let { fresh ->
+            val cur = latestReal
+            if (cur == null || fresh.time > cur.time) latestReal = fresh
+        }
+        if (realListener != null) return
         try {
             val lm = getSystemService(Context.LOCATION_SERVICE) as LocationManager
             val listener = object : LocationListener {
@@ -376,12 +415,55 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun hasLocationPermission(): Boolean =
+    private fun hasFinePermission(): Boolean =
         ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) ==
             PackageManager.PERMISSION_GRANTED
 
+    /** Fine OR coarse. A user who chose "Approximate" location
+     *  used to be treated as no-permission forever: Start always
+     *  errored and the permission dialog looped. Coarse is
+     *  enough to run the mock service; fine only improves the
+     *  real-location dot. */
+    private fun hasLocationPermission(): Boolean =
+        hasFinePermission() ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+
+    private fun permissionPermanentlyDenied(): Boolean {
+        val asked = getSharedPreferences("fakegps", MODE_PRIVATE)
+            .getBoolean("permRequested", false)
+        return asked && !hasLocationPermission() &&
+            !ActivityCompat.shouldShowRequestPermissionRationale(
+                this, Manifest.permission.ACCESS_FINE_LOCATION
+            )
+    }
+
+    private fun markPermissionRequested() {
+        getSharedPreferences("fakegps", MODE_PRIVATE).edit()
+            .putBoolean("permRequested", true).apply()
+    }
+
+    private fun openAppSettings() {
+        try {
+            startActivity(
+                Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:$packageName")
+                )
+            )
+        } catch (_: Throwable) { }
+    }
+
     private fun requestPermissions() {
-        val perms = mutableListOf(Manifest.permission.ACCESS_FINE_LOCATION)
+        if (permissionPermanentlyDenied()) {
+            openAppSettings()
+            return
+        }
+        markPermissionRequested()
+        val perms = mutableListOf(
+            Manifest.permission.ACCESS_FINE_LOCATION,
+            Manifest.permission.ACCESS_COARSE_LOCATION
+        )
         if (Build.VERSION.SDK_INT >= 33) perms.add(Manifest.permission.POST_NOTIFICATIONS)
         ActivityCompat.requestPermissions(this, perms.toTypedArray(), 42)
     }

@@ -53,6 +53,56 @@ class FloatingBubbleService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Overlay permission revoked while we were running: the
+        // system removes our windows but the service stays alive
+        // with a dead root. Detect and stop cleanly instead of
+        // leaving a ghost notification with no bubble.
+        if (!Settings.canDrawOverlays(this)) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        val r = root
+        if (r != null && r.parent == null) {
+            // Window was detached underneath us: re-attach.
+            try {
+                scrim?.let {
+                    if (it.parent == null) {
+                        windowManager?.addView(
+                            it,
+                            WindowManager.LayoutParams(
+                                WindowManager.LayoutParams.MATCH_PARENT,
+                                WindowManager.LayoutParams.MATCH_PARENT,
+                                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                                PixelFormat.TRANSLUCENT
+                            )
+                        )
+                    }
+                }
+                containerParams?.let { p ->
+                    clampToScreen(p, r)
+                    windowManager?.addView(r, p)
+                }
+            } catch (_: Throwable) { }
+        }
+        return START_STICKY
+    }
+
+    /** Rotation / fold: keep the bubble on-screen. */
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val r = root ?: return
+        val p = containerParams ?: return
+        clampToScreen(p, r)
+        try { windowManager?.updateViewLayout(r, p) } catch (_: Throwable) { }
+    }
+
+    /** Android 15+ foreground-service time limits. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        stopSelf()
+    }
+
     private fun prefs() = getSharedPreferences("fakegps", Context.MODE_PRIVATE)
 
     override fun onCreate() {
@@ -342,8 +392,10 @@ class FloatingBubbleService : Service() {
         header?.setTextColor(if (MockLocationService.isRunning) 0xFF0D9488.toInt() else 0xFF64748B.toInt())
         val p = prefs()
         val currentName = p.getString("name", "")
-        val currentLat = p.getFloat("lat", 0f).toDouble()
-        val currentLng = p.getFloat("lng", 0f).toDouble()
+        val currentLat = p.getString("latStr", null)?.toDoubleOrNull()
+            ?: p.getFloat("lat", 0f).toDouble()
+        val currentLng = p.getString("lngStr", null)?.toDoubleOrNull()
+            ?: p.getFloat("lng", 0f).toDouble()
         var count = 0
         try {
             val arr = JSONArray(p.getString("savedJson", "[]") ?: "[]")
@@ -402,8 +454,13 @@ class FloatingBubbleService : Service() {
                 setPadding(0, (14 * density).toInt(), 0, (14 * density).toInt())
             })
         }
-        // Cap list height (~6 rows) and scroll the rest.
-        val maxH = (6 * 47 * density).toInt()
+        // Cap list height (~6 rows, never more than 45% of the
+        // screen so the menu fits small/landscape displays) and
+        // scroll the rest.
+        val maxH = minOf(
+            (6 * 47 * density).toInt(),
+            (resources.displayMetrics.heightPixels * 0.45).toInt()
+        )
         (box.parent as? ScrollView)?.layoutParams =
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -415,22 +472,45 @@ class FloatingBubbleService : Service() {
         val p = prefs()
         val intent = Intent(this, MockLocationService::class.java).apply {
             action = MockLocationService.ACTION_START
-            putExtra("lat", p.getFloat("lat", 23.7662f).toDouble())
-            putExtra("lng", p.getFloat("lng", 90.3589f).toDouble())
+            putExtra(
+                "lat",
+                p.getString("latStr", null)?.toDoubleOrNull()
+                    ?: p.getFloat("lat", 23.7662f).toDouble()
+            )
+            putExtra(
+                "lng",
+                p.getString("lngStr", null)?.toDoubleOrNull()
+                    ?: p.getFloat("lng", 90.3589f).toDouble()
+            )
             putExtra("name", p.getString("name", "Mohammadpur") ?: "")
             putExtra("intervalMs", p.getLong("intervalMs", 1000L))
             putExtra("accuracy", p.getFloat("accuracy", 3f))
         }
-        ContextCompat.startForegroundService(this, intent)
+        try {
+            ContextCompat.startForegroundService(this, intent)
+        } catch (_: Throwable) {
+            Toast.makeText(
+                this, "Open Fake GPS and tap Start", Toast.LENGTH_LONG
+            ).show()
+        }
     }
 
     /** Tap a saved place: change mock location to it right away. */
     private fun selectPlace(name: String, area: String, lat: Double, lng: Double) {
+        if (!lat.isFinite() || !lng.isFinite() ||
+            lat < -90.0 || lat > 90.0 || lng < -180.0 || lng > 180.0
+        ) {
+            // Corrupt saved entry: never push NaN/out-of-range.
+            Toast.makeText(this, "Bad saved place", Toast.LENGTH_SHORT).show()
+            return
+        }
         prefs().edit()
             .putString("name", name)
             .putString("area", area)
             .putFloat("lat", lat.toFloat())
             .putFloat("lng", lng.toFloat())
+            .putString("latStr", lat.toString())
+            .putString("lngStr", lng.toString())
             .putBoolean("running", true)
             .apply()
         startMock()
@@ -440,10 +520,16 @@ class FloatingBubbleService : Service() {
 
     private fun turnOff() {
         prefs().edit().putBoolean("running", false).apply()
-        startService(
-            Intent(this, MockLocationService::class.java)
-                .setAction(MockLocationService.ACTION_STOP)
-        )
+        try {
+            // startForegroundService, not startService: from over
+            // another app a plain background startService throws
+            // IllegalStateException on newer Android (crash).
+            ContextCompat.startForegroundService(
+                this,
+                Intent(this, MockLocationService::class.java)
+                    .setAction(MockLocationService.ACTION_STOP)
+            )
+        } catch (_: Throwable) { }
         Toast.makeText(this, "Mock off", Toast.LENGTH_SHORT).show()
         closeMenu()
     }

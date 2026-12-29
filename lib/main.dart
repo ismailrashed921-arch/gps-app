@@ -120,9 +120,22 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      // Restart polling paused below.
+      syncTimer ??= Timer.periodic(
+          const Duration(seconds: 1), (_) => _syncFromNative());
       _syncFromNative();
       _refreshSetup(startOverlayIfAllowed: true);
       _startRealPolling();
+    } else if (state == AppLifecycleState.paused) {
+      // Another app is in front: 1s native sync + 2s real-location
+      // polling + GPS listener only drain battery. The floating
+      // button over THIS app keeps the app resumed, so sync
+      // there is unaffected.
+      syncTimer?.cancel();
+      syncTimer = null;
+      realTimer?.cancel();
+      realTimer = null;
+      _call('stopRealLocation');
     }
   }
 
@@ -182,7 +195,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   void _ensureElapsedTimer() {
-    timer?.cancel();
+    // Called on every 1s native sync: do not cancel/recreate
+    // the timer each time.
+    if (timer?.isActive ?? false) return;
     void tick() {
       if (startedAt == null || !mounted) return;
       final d = DateTime.now().difference(startedAt!);
@@ -263,13 +278,27 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final raw = p.getString('saved');
     if (raw != null) {
       try {
-        saved = (jsonDecode(raw) as List)
-            .map((e) => Place.fromJson(e as Map<String, dynamic>))
-            .toList();
+        // Per-entry parse: one corrupt entry must not wipe the
+        // whole saved list back to presets.
+        final parsed = <Place>[];
+        for (final e in jsonDecode(raw) as List) {
+          try {
+            final place = Place.fromJson(e as Map<String, dynamic>);
+            if (place.lat.isFinite &&
+                place.lng.isFinite &&
+                place.lat >= -90 &&
+                place.lat <= 90 &&
+                place.lng >= -180 &&
+                place.lng <= 180) {
+              parsed.add(place);
+            }
+          } catch (_) {}
+        }
+        saved = parsed;
       } catch (_) {}
     }
-    intervalSec = p.getInt('intervalSec') ?? 1;
-    accuracy = p.getDouble('accuracy') ?? 3;
+    intervalSec = (p.getInt('intervalSec') ?? 1).clamp(1, 60);
+    accuracy = (p.getDouble('accuracy') ?? 3).clamp(1, 100).toDouble();
     keepAwake = p.getBool('keepAwake') ?? true;
     startOnLaunch = p.getBool('startOnLaunch') ?? false;
     floating = p.getBool('floating') ?? true;
@@ -424,7 +453,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       startedAt = null;
       elapsed = '';
     });
+    // Show the real place again fast instead of the stale
+    // pre-mock point.
+    _startRealPolling();
   }
+
+  /// Active = running AND same place by name + coordinates
+  /// (duplicate names used to both show Active).
+  bool _isActivePlace(Place place) =>
+      running &&
+      place.name == selected.name &&
+      (place.lat - selected.lat).abs() < 0.00001 &&
+      (place.lng - selected.lng).abs() < 0.00001;
 
   void _pick(Place place, {bool goMap = false, bool moveCamera = true}) {
     _lastLocalAt = DateTime.now();
@@ -688,12 +728,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 children: [
                   _roundBtn(Icons.add, () {
                     final z = mapController.camera.zoom;
-                    mapController.move(mapController.camera.center, z + 1);
+                    mapController.move(mapController.camera.center,
+                        (z + 1).clamp(10, 18).toDouble());
                   }),
                   const SizedBox(height: 8),
                   _roundBtn(Icons.remove, () {
                     final z = mapController.camera.zoom;
-                    mapController.move(mapController.camera.center, z - 1);
+                    mapController.move(mapController.camera.center,
+                        (z - 1).clamp(10, 18).toDouble());
                   }),
                   const SizedBox(height: 8),
                   _roundBtn(Icons.my_location, () { final t=running?selected.point:(realPoint??selected.point); mapController.move(t,15); if(realPoint==null) _launchPermissions(); }),
@@ -758,7 +800,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           ),
                         ),
                         ConstrainedBox(
-                          constraints: const BoxConstraints(maxHeight: 282),
+                          // Fit short/landscape screens too.
+                          constraints: BoxConstraints(
+                              maxHeight: (MediaQuery.of(context).size.height *
+                                      0.42)
+                                  .clamp(120, 282)
+                                  .toDouble()),
                           child: saved.isEmpty
                               ? const Padding(
                                   padding: EdgeInsets.symmetric(vertical: 14),
@@ -871,6 +918,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     Expanded(
                       child: Text(
                         selected.name == 'Selected place' && selected.area.isNotEmpty ? selected.area : selected.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
                             fontSize: 19, fontWeight: FontWeight.w700, color: ink),
                       ),
@@ -992,7 +1041,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(16),
                 side: BorderSide(
-                    color: place.name == selected.name && running
+                    color: _isActivePlace(place)
                         ? teal
                         : const Color(0xFFE3ECEC)),
               ),
@@ -1010,15 +1059,30 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 trailing: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    if (place.name == selected.name && running)
+                    if (_isActivePlace(place))
                       const Text('Active',
                           style: TextStyle(
                               color: teal, fontWeight: FontWeight.w700)),
                     IconButton(
                       icon: const Icon(Icons.delete_outline, color: muted),
                       onPressed: () {
+                        final index = saved.indexOf(place);
                         setState(() => saved.remove(place));
                         _save();
+                        // One tap used to delete forever: offer undo.
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text('Deleted: ${place.name}'),
+                            action: SnackBarAction(
+                              label: 'Undo',
+                              onPressed: () {
+                                setState(() => saved.insert(
+                                    index.clamp(0, saved.length), place));
+                                _save();
+                              },
+                            ),
+                          ),
+                        );
                       },
                     ),
                   ],
@@ -1189,8 +1253,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         ),
       ),
     );
+    nameC.dispose();
+    latC.dispose();
+    lngC.dispose();
     if (place == null) return;
-    setState(() => saved = [place, ...saved]);
+    setState(() => saved = [
+          place,
+          ...saved.where((e) => !(e.lat == place.lat && e.lng == place.lng)),
+        ]);
     _pick(place, goMap: true);
   }
 
@@ -1284,6 +1354,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         ],
       ),
     );
+    controller.dispose();
     if (name == null) return; // Cancel only; empty name still saves
     final saveName = name.isEmpty ? 'Saved place' : name;
     final place = Place(saveName, pin.area, pin.lat, pin.lng);
@@ -1582,21 +1653,32 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         }
         return place;
       }).toList();
+      // Dedupe by coordinates; clamp settings from the file so
+      // a hand-edited backup cannot set interval 0 / accuracy -5.
+      final seen = <String>{};
+      final deduped = list
+          .where((e) => seen.add('${e.lat},${e.lng}'))
+          .toList();
       setState(() {
-        saved = list;
-        if (list.isNotEmpty) selected = list.first;
-        intervalSec = (j['intervalSec'] as num?)?.toInt() ?? intervalSec;
-        accuracy = (j['accuracy'] as num?)?.toDouble() ?? accuracy;
+        saved = deduped;
+        intervalSec = ((j['intervalSec'] as num?)?.toInt() ?? intervalSec)
+            .clamp(1, 60);
+        accuracy = ((j['accuracy'] as num?)?.toDouble() ?? accuracy)
+            .clamp(1, 100)
+            .toDouble();
       });
-      _save();
-      if (list.isNotEmpty) {
-        try {
-          mapController.move(list.first.point, 15);
-        } catch (_) {}
+      if (deduped.isNotEmpty) {
+        // Go through _pick: syncs native, moves camera, and if
+        // mock is running restarts it at the imported place
+        // (before, prefs said the new place while the mock kept
+        // pushing the old one).
+        _pick(deduped.first);
+      } else {
+        _save();
       }
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('${list.length} places restored')));
+            SnackBar(content: Text('${deduped.length} places restored')));
       }
     } catch (_) {
       if (mounted) {
