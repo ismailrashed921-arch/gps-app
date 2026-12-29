@@ -16,6 +16,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
@@ -26,6 +27,19 @@ import com.google.android.gms.location.LocationServices
  * Mock engine: GPS + Network + Passive test providers, plus Google
  * Fused mock mode, so every location API sees the same place.
  * Requires this app selected as mock location app in Developer options.
+ *
+ * Reliability rules (2026-12-29 fix — "sometimes does not work until
+ * fiddled with"):
+ *  - Fused mock mode is retried until it actually turns on; one
+ *    failed setMockMode call no longer disables Fused forever.
+ *  - A failed provider push re-adds that test provider and retries
+ *    instead of failing silently forever.
+ *  - Healthy test providers are NOT torn down on every start/place
+ *    change, so other apps do not lose their location listener.
+ *  - A sticky restart after process death restores the place from
+ *    preferences instead of pushing 0,0.
+ *  - A partial wake lock keeps the 1s push loop alive with the
+ *    screen off, so other apps never see a stale location.
  */
 class MockLocationService : Service() {
     companion object {
@@ -45,6 +59,9 @@ class MockLocationService : Service() {
     private var accuracyM = 3f
     private var fusedClient: FusedLocationProviderClient? = null
     @Volatile private var fusedMockOn = false
+    @Volatile private var fusedSetupInFlight = false
+    private var tickCount = 0L
+    private var wakeLock: PowerManager.WakeLock? = null
     private val providers = listOf(
         LocationManager.GPS_PROVIDER,
         LocationManager.NETWORK_PROVIDER,
@@ -54,6 +71,12 @@ class MockLocationService : Service() {
 
     private val tick = object : Runnable {
         override fun run() {
+            tickCount++
+            // Fused mock mode can fail on the first attempt (Play
+            // services busy, permission race). Keep retrying every
+            // few seconds until it is really on — most apps read
+            // Fused, so without this the mock looks "not working".
+            if (!fusedMockOn && tickCount % 3L == 0L) setupFused()
             pushLocation()
             handler.postDelayed(this, intervalMs)
         }
@@ -80,11 +103,35 @@ class MockLocationService : Service() {
                 return START_NOT_STICKY
             }
             else -> {
-                lat = intent?.getDoubleExtra("lat", lat) ?: lat
-                lng = intent?.getDoubleExtra("lng", lng) ?: lng
-                placeName = intent?.getStringExtra("name") ?: placeName
-                intervalMs = intent?.getLongExtra("intervalMs", 1000L) ?: 1000L
-                accuracyM = intent?.getFloatExtra("accuracy", 3f) ?: 3f
+                val prefs = getSharedPreferences("fakegps", MODE_PRIVATE)
+                if (intent != null && intent.hasExtra("lat")) {
+                    lat = intent.getDoubleExtra("lat", lat)
+                    lng = intent.getDoubleExtra("lng", lng)
+                    placeName = intent.getStringExtra("name") ?: placeName
+                    intervalMs = intent.getLongExtra("intervalMs", 1000L)
+                    accuracyM = intent.getFloatExtra("accuracy", 3f)
+                } else {
+                    // Sticky restart after the system killed us
+                    // (HyperOS does this often): the intent is null.
+                    // Restore the last place from prefs instead of
+                    // pushing 0,0 into every app.
+                    if (!prefs.getBoolean("running", false)) {
+                        stopSelf()
+                        return START_NOT_STICKY
+                    }
+                    lat = prefs.getFloat("lat", 0f).toDouble()
+                    lng = prefs.getFloat("lng", 0f).toDouble()
+                    placeName = prefs.getString("name", "") ?: ""
+                    intervalMs = prefs.getLong("intervalMs", 1000L)
+                    accuracyM = prefs.getFloat("accuracy", 3f)
+                    startedAtMs = prefs.getLong("startedAtMs", 0L)
+                }
+                if (lat == 0.0 && lng == 0.0) {
+                    // No valid place: never push 0,0.
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+                intervalMs = intervalMs.coerceIn(200L, 60_000L)
                 if (!setupProviders()) {
                     Toast.makeText(
                         this,
@@ -95,20 +142,25 @@ class MockLocationService : Service() {
                     return START_NOT_STICKY
                 }
                 setupFused()
-                if (!isRunning) startedAtMs = System.currentTimeMillis()
+                if (!isRunning && startedAtMs == 0L) {
+                    startedAtMs = System.currentTimeMillis()
+                }
                 isRunning = true
                 // Authoritative state: app UI syncs from these prefs
                 // (floating-button changes included).
-                getSharedPreferences("fakegps", MODE_PRIVATE).edit()
+                prefs.edit()
                     .putString("name", placeName)
                     .putFloat("lat", lat.toFloat())
                     .putFloat("lng", lng.toFloat())
                     .putBoolean("running", true)
                     .putLong("startedAtMs", startedAtMs)
                     .apply()
+                acquireWakeLock()
                 startForegroundCompat(buildNotification(placeName.ifEmpty { "Mock location on" }))
                 handler.removeCallbacks(tick)
-                handler.post(tick)
+                // Push right away, then keep the loop going.
+                pushLocation()
+                handler.postDelayed(tick, intervalMs)
             }
         }
         return START_STICKY
@@ -119,31 +171,54 @@ class MockLocationService : Service() {
         super.onDestroy()
     }
 
+    /** Add a test provider only if it is not already working.
+     *  Tearing down healthy providers on every start/place change
+     *  made other apps lose location until the user fiddled. */
+    private fun ensureProvider(lm: LocationManager, provider: String): Boolean {
+        if (provider in addedProviders) {
+            try {
+                lm.setTestProviderEnabled(provider, true)
+                return true
+            } catch (_: Throwable) {
+                addedProviders.remove(provider)
+            }
+        }
+        return addProvider(lm, provider)
+    }
+
+    private fun addProvider(lm: LocationManager, provider: String): Boolean {
+        return try {
+            try { lm.removeTestProvider(provider) } catch (_: Throwable) { }
+            if (Build.VERSION.SDK_INT >= 31) {
+                lm.addTestProvider(
+                    provider,
+                    false, false, false, false, true, true, true,
+                    ProviderProperties.POWER_USAGE_LOW,
+                    ProviderProperties.ACCURACY_FINE
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                lm.addTestProvider(
+                    provider, false, false, false, false, true, true, true, 1, 5
+                )
+            }
+            lm.setTestProviderEnabled(provider, true)
+            addedProviders.add(provider)
+            true
+        } catch (e: SecurityException) {
+            false
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     private fun setupProviders(): Boolean {
         val lm = getSystemService(Context.LOCATION_SERVICE) as LocationManager
         var ok = true
         for (provider in providers) {
-            try {
-                try { lm.removeTestProvider(provider) } catch (_: Throwable) { }
-                if (Build.VERSION.SDK_INT >= 31) {
-                    lm.addTestProvider(
-                        provider,
-                        false, false, false, false, true, true, true,
-                        ProviderProperties.POWER_USAGE_LOW,
-                        ProviderProperties.ACCURACY_FINE
-                    )
-                } else {
-                    @Suppress("DEPRECATION")
-                    lm.addTestProvider(
-                        provider, false, false, false, false, true, true, true, 1, 5
-                    )
-                }
-                lm.setTestProviderEnabled(provider, true)
-                addedProviders.add(provider)
-            } catch (e: SecurityException) {
-                ok = false
-            } catch (_: Throwable) {
-                // Passive may be unavailable on some devices; GPS/Network matter.
+            if (!ensureProvider(lm, provider)) {
+                // Passive may be unavailable on some devices;
+                // GPS/Network matter.
                 if (provider != LocationManager.PASSIVE_PROVIDER) ok = false
             }
         }
@@ -151,12 +226,34 @@ class MockLocationService : Service() {
     }
 
     private fun setupFused() {
-        val client = fusedClient ?: return
+        if (fusedMockOn || fusedSetupInFlight) return
+        val client = fusedClient ?: run {
+            fusedClient = try {
+                LocationServices.getFusedLocationProviderClient(this)
+            } catch (_: Throwable) { null }
+            fusedClient
+        } ?: return
+        fusedSetupInFlight = true
         try {
             client.setMockMode(true)
-                .addOnSuccessListener { fusedMockOn = true }
-                .addOnFailureListener { fusedMockOn = false }
+                .addOnSuccessListener {
+                    fusedSetupInFlight = false
+                    fusedMockOn = true
+                    // Push immediately so Fused readers see the
+                    // place without waiting for the next tick.
+                    if (isRunning) {
+                        try {
+                            client.setMockLocation(buildLocation("fused"))
+                        } catch (_: Throwable) { }
+                    }
+                }
+                .addOnFailureListener {
+                    fusedSetupInFlight = false
+                    fusedMockOn = false
+                    // Tick loop retries — no silent permanent off.
+                }
         } catch (_: Throwable) {
+            fusedSetupInFlight = false
             fusedMockOn = false
         }
     }
@@ -183,22 +280,57 @@ class MockLocationService : Service() {
 
     private fun pushLocation() {
         val lm = getSystemService(Context.LOCATION_SERVICE) as LocationManager
-        for (provider in addedProviders) {
+        for (provider in providers) {
+            if (provider !in addedProviders) continue
             try {
                 lm.setTestProviderLocation(provider, buildLocation(provider))
-            } catch (_: Throwable) { }
+            } catch (_: Throwable) {
+                // Provider was removed underneath us (developer
+                // options toggled, system cleanup). Re-add it and
+                // push again instead of failing silently forever.
+                addedProviders.remove(provider)
+                if (addProvider(lm, provider)) {
+                    try {
+                        lm.setTestProviderLocation(provider, buildLocation(provider))
+                    } catch (_: Throwable) { }
+                }
+            }
         }
         if (fusedMockOn) {
             try {
                 fusedClient?.setMockLocation(buildLocation("fused"))
-            } catch (_: Throwable) { }
+                    ?.addOnFailureListener { fusedMockOn = false }
+            } catch (_: Throwable) {
+                fusedMockOn = false
+            }
         }
+    }
+
+    private fun acquireWakeLock() {
+        try {
+            if (wakeLock?.isHeld == true) return
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            wakeLock = pm.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK, "FakeGPS:MockLocation"
+            ).apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        } catch (_: Throwable) { }
+    }
+
+    private fun releaseWakeLock() {
+        try {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+        } catch (_: Throwable) { }
+        wakeLock = null
     }
 
     private fun stopMocking() {
         handler.removeCallbacks(tick)
         isRunning = false
         startedAtMs = 0L
+        releaseWakeLock()
         try {
             getSharedPreferences("fakegps", MODE_PRIVATE).edit()
                 .putBoolean("running", false)

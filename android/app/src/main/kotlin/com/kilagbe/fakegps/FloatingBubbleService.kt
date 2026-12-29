@@ -14,7 +14,11 @@ import android.graphics.drawable.GradientDrawable
 import android.os.IBinder
 import android.provider.Settings
 import android.view.Gravity
+import android.animation.ValueAnimator
+import android.view.Choreographer
 import android.view.MotionEvent
+import android.view.ViewConfiguration
+import android.view.animation.DecelerateInterpolator
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
@@ -43,6 +47,9 @@ class FloatingBubbleService : Service() {
     private var header: TextView? = null
     private var scrim: View? = null
     private var containerParams: WindowManager.LayoutParams? = null
+    private var bubbleView: View? = null
+    private var snapAnimator: ValueAnimator? = null
+    private var framePending = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -72,6 +79,7 @@ class FloatingBubbleService : Service() {
             }
             elevation = 8 * density
         }
+        bubbleView = bubble
         val bubbleSize = (46 * density).toInt()
         bubble.layoutParams = LinearLayout.LayoutParams(bubbleSize, bubbleSize)
 
@@ -155,32 +163,73 @@ class FloatingBubbleService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = (16 * density).toInt()
-            y = (220 * density).toInt()
+            x = prefs().getInt("bubbleX", (16 * density).toInt())
+            y = prefs().getInt("bubbleY", (220 * density).toInt())
         }
 
         containerParams = params
+        clampToScreen(params, container)
+        // Scrim added once, below the container, toggled by
+        // visibility: no remove/re-add flicker when the menu opens.
+        val scrimView = View(this).apply {
+            setBackgroundColor(0x00000000)
+            visibility = View.GONE
+            setOnTouchListener { _, event ->
+                if (event.action == MotionEvent.ACTION_DOWN) closeMenu()
+                true
+            }
+        }
+        val scrimParams = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT
+        )
+        try { windowManager?.addView(scrimView, scrimParams); scrim = scrimView }
+        catch (_: Throwable) { }
+
+        val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
         var downX = 0f
         var downY = 0f
         var startX = 0
         var startY = 0
+        var dragging = false
         bubble.setOnTouchListener { _, event ->
-            when (event.action) {
+            when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    snapAnimator?.cancel()
                     downX = event.rawX; downY = event.rawY
                     startX = params.x; startY = params.y
+                    dragging = false
+                    bubble.alpha = 0.85f
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    params.x = startX + (event.rawX - downX).toInt()
-                    params.y = startY + (event.rawY - downY).toInt()
-                    windowManager?.updateViewLayout(container, params)
+                    val dx = event.rawX - downX
+                    val dy = event.rawY - downY
+                    if (!dragging &&
+                        (abs(dx) > touchSlop || abs(dy) > touchSlop)
+                    ) {
+                        dragging = true
+                        if (menu?.visibility == View.VISIBLE) closeMenu()
+                    }
+                    if (dragging) {
+                        params.x = startX + dx.toInt()
+                        params.y = startY + dy.toInt()
+                        clampToScreen(params, container)
+                        scheduleLayout(container, params)
+                    }
                     true
                 }
-                MotionEvent.ACTION_UP -> {
-                    if (abs(event.rawX - downX) < 12 && abs(event.rawY - downY) < 12) {
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    bubble.alpha = 1f
+                    if (!dragging && event.actionMasked == MotionEvent.ACTION_UP) {
                         if (menu?.visibility == View.VISIBLE) closeMenu() else openMenu()
+                    } else if (dragging) {
+                        snapToEdge(container, params)
                     }
+                    dragging = false
                     true
                 }
                 else -> false
@@ -196,45 +245,91 @@ class FloatingBubbleService : Service() {
     private fun openMenu() {
         refreshMenu()
         val wm = windowManager ?: return
-        if (scrim == null) {
-            val scrimView = View(this).apply {
-                setBackgroundColor(0x00000000)
-                setOnTouchListener { _, event ->
-                    if (event.action == MotionEvent.ACTION_DOWN) closeMenu()
-                    true
-                }
-            }
-            val scrimParams = WindowManager.LayoutParams(
-                WindowManager.LayoutParams.MATCH_PARENT,
-                WindowManager.LayoutParams.MATCH_PARENT,
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-                PixelFormat.TRANSLUCENT
-            )
-            try { wm.addView(scrimView, scrimParams); scrim = scrimView } catch (_: Throwable) { }
-            // Re-add container so menu+bubble stay above the scrim.
-            val c = root; val cp = containerParams
-            if (c != null && cp != null) {
-                try { wm.removeView(c); wm.addView(c, cp) } catch (_: Throwable) { }
-            }
-        }
+        val c = root ?: return
+        val cp = containerParams ?: return
+        scrim?.visibility = View.VISIBLE
+        val beforeH = c.height
         menu?.visibility = View.VISIBLE
-        root?.requestLayout()
-        val cp = containerParams
-        if (root != null && cp != null) {
-            try { wm.updateViewLayout(root, cp) } catch (_: Throwable) { }
-        }
+        c.measure(
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        )
+        // Keep the bubble where the finger left it: the menu grows
+        // above it instead of pushing the bubble down the screen.
+        cp.y -= (c.measuredHeight - beforeH).coerceAtLeast(0)
+        clampToScreen(cp, c)
+        try { wm.updateViewLayout(c, cp) } catch (_: Throwable) { }
     }
 
     private fun closeMenu() {
-        menu?.visibility = View.GONE
-        scrim?.let { try { windowManager?.removeView(it) } catch (_: Throwable) { } }
-        scrim = null
-        root?.requestLayout()
-        val cp = containerParams
-        if (root != null && cp != null) {
-            try { windowManager?.updateViewLayout(root, cp) } catch (_: Throwable) { }
+        val wm = windowManager ?: return
+        val c = root ?: return
+        val cp = containerParams ?: return
+        if (menu?.visibility != View.VISIBLE) {
+            scrim?.visibility = View.GONE
+            return
         }
+        val beforeH = c.height
+        menu?.visibility = View.GONE
+        scrim?.visibility = View.GONE
+        c.measure(
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        )
+        cp.y += (beforeH - c.measuredHeight).coerceAtLeast(0)
+        clampToScreen(cp, c)
+        try { wm.updateViewLayout(c, cp) } catch (_: Throwable) { }
+    }
+
+    /** Coalesce drag updates to one layout pass per frame:
+     *  raw MOVE events arrive faster than the display refresh
+     *  and made the bubble jitter. */
+    private fun scheduleLayout(container: View, params: WindowManager.LayoutParams) {
+        if (framePending) return
+        framePending = true
+        Choreographer.getInstance().postFrameCallback {
+            framePending = false
+            try { windowManager?.updateViewLayout(container, params) }
+            catch (_: Throwable) { }
+        }
+    }
+
+    /** Bubble can never be dragged/lost off-screen. */
+    private fun clampToScreen(params: WindowManager.LayoutParams, container: View) {
+        val dm = resources.displayMetrics
+        val w = if (container.width > 0) container.width
+            else (46 * dm.density).toInt()
+        val h = if (container.height > 0) container.height
+            else (46 * dm.density).toInt()
+        params.x = params.x.coerceIn(0, (dm.widthPixels - w).coerceAtLeast(0))
+        params.y = params.y.coerceIn(0, (dm.heightPixels - h).coerceAtLeast(0))
+    }
+
+    /** On release, glide to the nearest screen edge and remember
+     *  the spot for the next time the service starts. */
+    private fun snapToEdge(container: View, params: WindowManager.LayoutParams) {
+        val dm = resources.displayMetrics
+        val w = if (container.width > 0) container.width
+            else (46 * dm.density).toInt()
+        val margin = (8 * dm.density).toInt()
+        val targetX = if (params.x + w / 2 < dm.widthPixels / 2) margin
+            else (dm.widthPixels - w - margin).coerceAtLeast(0)
+        clampToScreen(params, container)
+        snapAnimator?.cancel()
+        snapAnimator = ValueAnimator.ofInt(params.x, targetX).apply {
+            duration = 180
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { anim ->
+                params.x = anim.animatedValue as Int
+                try { windowManager?.updateViewLayout(container, params) }
+                catch (_: Throwable) { }
+            }
+            start()
+        }
+        prefs().edit()
+            .putInt("bubbleX", targetX)
+            .putInt("bubbleY", params.y)
+            .apply()
     }
 
     /** Rebuild the saved-location list from synced prefs. */
@@ -377,6 +472,7 @@ class FloatingBubbleService : Service() {
     }
 
     override fun onDestroy() {
+        snapAnimator?.cancel()
         scrim?.let { try { windowManager?.removeView(it) } catch (_: Throwable) { } }
         scrim = null
         root?.let { try { windowManager?.removeView(it) } catch (_: Throwable) { } }
