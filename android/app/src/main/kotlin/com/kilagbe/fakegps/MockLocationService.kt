@@ -86,7 +86,10 @@ class MockLocationService : Service() {
             // renew it here so long sessions stay fresh.
             if (wakeLock?.isHeld != true) acquireWakeLock()
             pushLocation()
-            handler.postDelayed(this, intervalMs)
+            // Anchor to elapsed time so handler drift never
+            // accumulates into a stale-fix gap.
+            val drift = (SystemClock.elapsedRealtime() % intervalMs)
+            handler.postDelayed(this, intervalMs - drift)
         }
     }
 
@@ -252,6 +255,17 @@ class MockLocationService : Service() {
                 )
             }
             lm.setTestProviderEnabled(provider, true)
+            // Report AVAILABLE explicitly: some location clients
+            // ignore providers whose status was never set.
+            try {
+                @Suppress("DEPRECATION")
+                lm.setTestProviderStatus(
+                    provider,
+                    android.location.LocationProvider.AVAILABLE,
+                    Bundle().apply { putInt("satellites", 12) },
+                    System.currentTimeMillis()
+                )
+            } catch (_: Throwable) { }
             addedProviders.add(provider)
             true
         } catch (e: SecurityException) {
@@ -336,7 +350,13 @@ class MockLocationService : Service() {
                 speedAccuracyMetersPerSecond = 0.1f
                 bearingAccuracyDegrees = 1f
             }
-            extras = Bundle().apply { putInt("satellites", 12) }
+            if (Build.VERSION.SDK_INT >= 29) {
+                elapsedRealtimeUncertaintyNanos = 1_000_000.0
+            }
+            // Satellites extra is a GPS-provider convention.
+            if (provider == LocationManager.GPS_PROVIDER) {
+                extras = Bundle().apply { putInt("satellites", 12) }
+            }
         }
     }
 
